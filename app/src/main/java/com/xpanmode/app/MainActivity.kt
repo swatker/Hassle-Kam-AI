@@ -97,8 +97,7 @@ class MainActivity : Activity(), CameraController.Callback {
     private var lastFramed = false
     private var reviewFramed = false
     private val exec = Executors.newSingleThreadExecutor()
-    /** Luồng lưu nhanh tức thì ảnh xem trước vào Thư viện trước khi đẩy sang AI Service chạy ngầm. */
-    private val quickExec = Executors.newSingleThreadExecutor()
+    private var autoExtWarned = false
     /** Luồng riêng cho việc nhập / nạp LUT, để không chặn luồng lưu ảnh và giao diện. */
     private val lutExec = Executors.newSingleThreadExecutor()
     @Volatile private var lutImporting = false
@@ -353,7 +352,6 @@ class MainActivity : Activity(), CameraController.Callback {
     override fun onDestroy() {
         AiQueueState.removeListener(aiQueueListener)
         cam.release()
-        quickExec.shutdown()
         exec.shutdown()
         pool?.release()
         super.onDestroy()
@@ -1026,6 +1024,9 @@ class MainActivity : Activity(), CameraController.Callback {
         cam.flashMode = prefs.flash
         cam.liveMode = prefs.liveArt && !prefs.hq && !prefs.night && !prefs.longExp   // luồng YUV cho Live Art (đổi chế độ -> mở lại camera)
         cam.multiFrame = prefs.hq     // HQ: chụp 50MP thật nếu máy cho, không thì ghép nhiều khung
+        val aiLvl = AiEnhanceLevel.fromCode(prefs.aiEnhance)
+        cam.aiBurst = aiLvl != AiEnhanceLevel.OFF && !prefs.hq && !prefs.night && !prefs.longExp && !prefs.liveArt && !prefs.saveRaw
+        cam.aiBurstForce = aiLvl == AiEnhanceLevel.STRONG
         cam.open(e.lens, st, repo.previewSize(e.lens), prefs.saveRaw, e.ratio / e.zoom, prefs.hq)
     }
 
@@ -1373,7 +1374,7 @@ class MainActivity : Activity(), CameraController.Callback {
     private fun takePhotoCurtain() {
         val i = info ?: return
         if (lensFxActive || phase != 0) return
-        if (curtainSeqs.size >= 4) return              // tối đa 1 tấm đang chụp + 3 tấm xếp hàng
+        if (curtainSeqs.size >= 6) return              // tối đa 1 tấm đang chụp + 5 tấm xếp hàng
         if (ui.texture.width <= 0 || ui.texture.height <= 0) return
         shotSeq++
         pendingSeqs.addLast(shotSeq)
@@ -1382,8 +1383,25 @@ class MainActivity : Activity(), CameraController.Callback {
         if (Body.x2d) x2dShutterHaptic() else ui.shutter.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
         cam.appIsp = prefs.appIsp
         liveShutter(jpegRotation(i))
-        cam.capture(jpegRotation(i))
+        dispatchNormalCapture(jpegRotation(i))
         ui.curtain.fire()
+    }
+
+    private fun dispatchNormalCapture(rotation: Int) {
+        val aiLvl = AiEnhanceLevel.fromCode(prefs.aiEnhance)
+        val wantExt = aiLvl == AiEnhanceLevel.COLOROS_EXT && !prefs.hq && !prefs.night && !prefs.longExp && !prefs.liveArt
+        if (wantExt) {
+            if (cam.autoExtSupported()) {
+                cam.captureAutoExt(rotation)
+                return
+            }
+            cam.aiBurstForce = true
+            if (!autoExtWarned) {
+                autoExtWarned = true
+                toast(tr("Ống kính này không mở ColorOS Extension — dùng AI Đa khung"))
+            }
+        }
+        cam.capture(rotation)
     }
 
     /** HQ ghép 5 khung: hiệu ứng riêng (khung nhoè + 5 cột rõ dần theo từng khung, rồi tiến trình ghép), thay cho rửa film/màn chập. */
@@ -1667,7 +1685,7 @@ class MainActivity : Activity(), CameraController.Callback {
         ui.shutter.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
         cam.appIsp = prefs.appIsp
         liveShutter(jpegRotation(i))
-        cam.capture(jpegRotation(i))
+        dispatchNormalCapture(jpegRotation(i))
         main.removeCallbacks(failSafe)
         main.postDelayed(failSafe, 15000)
         // Đóng băng khung hình lúc bấm chụp
@@ -1823,66 +1841,6 @@ class MainActivity : Activity(), CameraController.Callback {
         val curtain = curtainSeqs.remove(seq)
         processingCount++
         updateProcessingUi()
-        val canQuickZeroWait = prefs.aiEnhance > 0 && !prefs.autoFrame &&
-            shot.live == null && shot.night == null && shot.longExp == null &&
-            !shot.wantFuse && shot.extra.isEmpty()
-
-        if (canQuickZeroWait) {
-            quickExec.execute {
-                val quickSaved = try {
-                    PhotoProcessor.saveQuickPreview(this, shot, filter)
-                } catch (_: Throwable) {
-                    null
-                }
-                if (quickSaved != null) {
-                    lastUri = quickSaved.uri
-                    lastFramed = false
-                    runOnUiThread {
-                        processingCount = (processingCount - 1).coerceAtLeast(0)
-                        updateProcessingUi()
-                        quickSaved.thumb?.let { setThumbFromProcessing(it); if (curtain) popThumb() }
-                        onProcessed(seq, if (curtain) null else quickSaved.big)
-                    }
-                }
-                AiBackgroundService.submit(this) {
-                    var saved: Saved? = null
-                    try {
-                        val s = PhotoProcessor.process(this, shot, filter, prefs, overwriteUri = quickSaved?.uri)
-                        saved = s
-                        lastUri = s.uri
-                        lastFramed = s.framed
-                        runOnUiThread {
-                            if (quickSaved == null) {
-                                processingCount = (processingCount - 1).coerceAtLeast(0)
-                                onProcessed(seq, if (curtain) null else s.big)
-                            }
-                            updateProcessingUi()
-                            s.thumb?.let { setThumbFromProcessing(it) }
-                        }
-                    } catch (t: Throwable) {
-                        runOnUiThread {
-                            if (quickSaved == null) {
-                                processingCount = (processingCount - 1).coerceAtLeast(0)
-                                onProcessed(seq, null)
-                            }
-                            updateProcessingUi()
-                            toast(tr("Lỗi xử lý AI ngầm: {0}", PhotoProcessor.errText(t)))
-                        }
-                    }
-                    try {
-                        val s = saved
-                        if (s != null) PhotoProcessor.extras(this, shot, s, prefs)?.let { w -> runOnUiThread { toast(w) } }
-                    } catch (_: Throwable) {
-                    } finally {
-                        shot.jpeg.delete()
-                        shot.dng?.delete()
-                        shot.extra.forEach { try { it.delete() } catch (_: Throwable) {} }
-                        shot.rawIn?.files?.forEach { try { it.delete() } catch (_: Throwable) {} }
-                    }
-                }
-            }
-            return
-        }
 
         AiBackgroundService.submit(this) {
             var saved: Saved? = null
@@ -2204,6 +2162,8 @@ class MainActivity : Activity(), CameraController.Callback {
             items.add(MenuSheetItem(17, tr("AI Mịn & Nét"), aiLvl.titleVi, aiLvl.code > 0) {
                 val next = aiLvl.next()
                 prefs.aiEnhance = next.code
+                openedLensId = null
+                maybeOpen()
                 toast(tr("AI Mịn & Nét: {0}", next.titleVi))
             })
         }

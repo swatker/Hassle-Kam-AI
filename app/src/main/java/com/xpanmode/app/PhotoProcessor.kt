@@ -96,66 +96,9 @@ object PhotoProcessor {
             (if (top != null) " @${top.fileName}:${top.lineNumber}" else "")
     }
 
-    /**
-     * Lưu tức thì bản xem trước nhanh vào Pictures/Xpan-Mode để ảnh xuất hiện ngay trong Thư viện
-     * trong khi bản AI Offline full-res đang xử lý ngầm ở AiBackgroundService.
-     */
-    fun saveQuickPreview(ctx: Context, shot: CameraController.ShotResult, filter: XpanFilter): Saved? {
-        val m = shot.meta
-        val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
-        val base = "XPAN_${stamp}"
-        @Suppress("DEPRECATION")
-        val dec = BitmapRegionDecoder.newInstance(shot.jpeg.absolutePath, false) ?: return null
-        var bmp: Bitmap? = null
-        var out: File? = null
-        return try {
-            val bw = dec.width
-            val bh = dec.height
-            val z = m.zoom.coerceAtLeast(1f)
-            val aspect = Body.ratio
-            var cw = bw / z
-            var ch = cw / aspect
-            if (ch > bh / z) { ch = bh / z; cw = ch * aspect }
-            val cwi = (cw.toInt() / 2) * 2
-            val chi = (ch.toInt() / 2) * 2
-            val left = (bw - cwi) / 2
-            val top = (bh - chi) / 2
-            val region = Rect(left, top, left + cwi, top + chi)
-            val sample = if (cwi.toLong() * chi > 12_000_000L) 2 else 1
-            val opts = BitmapFactory.Options().apply {
-                inPreferredConfig = Bitmap.Config.ARGB_8888
-                inSampleSize = sample
-            }
-            val decoded = dec.decodeRegion(region, opts) ?: return null
-            val workBmp = if (decoded.isMutable) decoded else decoded.copy(Bitmap.Config.ARGB_8888, true).also { decoded.recycle() }
-            bmp = workBmp
-            val sw = workBmp.width
-            val sh = workBmp.height
-            val buf = IntArray(sw * sh)
-            workBmp.getPixels(buf, 0, sw, 0, 0, sw, sh)
-            val proc = filter.processor()
-            proc(buf, 0, buf.size)
-            workBmp.setPixels(buf, 0, sw, 0, 0, sw, sh)
-            val big = try { scaledUpright(workBmp, 1800, m.rotation) } catch (_: Throwable) { null }
-            val thumb = try { if (big != null) scaledUpright(big, 256, 0) else null } catch (_: Throwable) { null }
-            val outFile = File(ctx.cacheDir, "${base}_quick.jpg")
-            out = outFile
-            FileOutputStream(outFile).use { workBmp.compress(Bitmap.CompressFormat.JPEG, 90, it) }
-            writeExif(outFile, m, sw, sh)
-            val uri = saveFile(ctx, outFile, "${base}.jpg", "image/jpeg")
-            Saved(uri, base, thumb, big)
-        } catch (_: Throwable) {
-            null
-        } finally {
-            try { dec.recycle() } catch (_: Throwable) {}
-            try { bmp?.recycle() } catch (_: Throwable) {}
-            try { out?.delete() } catch (_: Throwable) {}
-        }
-    }
-
-    fun process(ctx: Context, shot: CameraController.ShotResult, filter: XpanFilter, prefs: Prefs, overwriteUri: Uri? = null, progress: ((Int) -> Unit)? = null): Saved {
+    fun process(ctx: Context, shot: CameraController.ShotResult, filter: XpanFilter, prefs: Prefs, progress: ((Int) -> Unit)? = null): Saved {
         liveTL.remove()
-        val saved = processCore(ctx, shot, filter, prefs, overwriteUri, progress)
+        val saved = processCore(ctx, shot, filter, prefs, progress)
         // Live Art: nhúng clip vào JPEG vừa lưu (Motion Photo); lỗi thì ảnh tĩnh vẫn nguyên vẹn
         shot.live?.let { clip ->
             val hint = liveTL.get()
@@ -198,7 +141,7 @@ object PhotoProcessor {
         }
     }
 
-    private fun processCore(ctx: Context, shot: CameraController.ShotResult, filter: XpanFilter, prefs: Prefs, overwriteUri: Uri? = null, progress: ((Int) -> Unit)? = null): Saved {
+    private fun processCore(ctx: Context, shot: CameraController.ShotResult, filter: XpanFilter, prefs: Prefs, progress: ((Int) -> Unit)? = null): Saved {
         if (shot.night != null) return processNight(ctx, shot, filter, prefs, progress)
         if (shot.longExp != null) return processLongExp(ctx, shot, filter, prefs, progress)
         val m = shot.meta
@@ -268,13 +211,13 @@ object PhotoProcessor {
         }
         val merged = fused != null && !shot.trail
         val trailed = fused != null && shot.trail
-        // hậu tố tên tệp để so sánh: _HQRAW = ghép từ RAW, _HQ = ghép từ JPEG của máy
-        val base = if (rawUsed) "${stampName}_HQRAW" else if (merged) "${stampName}_${if (shot.up) (if (shot.upDeviceIsp) "UPDEV" else "UP") else "HQ"}" else stampName
+        // hậu tố tên tệp để so sánh: _HQRAW = ghép từ RAW, _HQ = ghép từ JPEG của máy; aiMerged giữ tên chuẩn
+        val base = if (rawUsed) "${stampName}_HQRAW" else if (merged && !shot.aiMerged) "${stampName}_${if (shot.up) (if (shot.upDeviceIsp) "UPDEV" else "UP") else "HQ"}" else stampName
         val tMerged = System.nanoTime()
         var tRefined = tMerged
         var tCompressed = tMerged
         val fuseMsg0: String? = when {
-            !shot.wantFuse -> null
+            !shot.wantFuse || shot.aiMerged -> null
             trailed -> null
             shot.trail -> if (shot.extra.isEmpty()) tr("Vệt sáng không thành công: chỉ nhận được 1 khung — đã lưu ảnh thường") else tr("Vệt sáng không thành công (lỗi căn chỉnh hoặc thiếu bộ nhớ) — đã lưu ảnh 1 khung")
             merged && rawFailed -> tr("HQ RAW không dùng được (máy chưa cho đủ dữ liệu RAW) — đã ghép bằng ảnh JPEG")
@@ -332,6 +275,12 @@ object PhotoProcessor {
         }
         dec.recycle()
         if (merged) {
+            if (shot.aiMerged && m.iso >= 600) {
+                try {
+                    MultiFrame.denoiseChroma(bmp)
+                    denoiseShadows(bmp, (Math.sqrt(m.iso / 400.0).toFloat() * 0.9f).coerceIn(1.0f, 2.2f))
+                } catch (_: Throwable) {}
+            }
             // ảnh ghép 2×: làm nét cạnh có chọn lọc trên độ sáng (không làm mịn -> không mờ, cổng nhiễu -> không nát hạt)
             try {
                 // RAW chưa qua làm nét của máy (demosaic + ghép làm mềm nhẹ) nên cần lực làm nét mạnh hơn JPEG; ngưỡng cạnh giữ nguyên để không nát hạt
@@ -375,10 +324,17 @@ object PhotoProcessor {
                     r = MultiFrame.refine(bmp, 0.8f / nk, 10f, MultiFrame.K_FINE)
                     if (r !== bmp) { bmp.recycle(); bmp = r }
                 } else {
-                    // Máy đã khử nhiễu/làm nét ở chế độ chất lượng cao: app chỉ dọn phần còn sót (đốm màu, hạt thô ở ISO cao),
-                    // ở ISO thấp không đụng gì để khỏi làm mịn chi tiết.
-                    if (noisy) MultiFrame.denoiseChroma(bmp)
-                    if (iso >= 800) MultiFrame.denoiseLuma(bmp, (nk * 0.7f).coerceAtLeast(1f))
+                    // Máy đã khử nhiễu/làm nét ở chế độ chất lượng cao: dọn nhiễu màu + hạt vùng tối theo ISO, giữ nguyên chi tiết vùng sáng và làm nét có cổng
+                    if (prefs.aiEnhance > 0) {
+                        if (iso >= 300) MultiFrame.denoiseChroma(bmp)
+                        if (iso >= 500) denoiseShadows(bmp, (Math.sqrt(iso / 400.0).toFloat() * 0.85f).coerceIn(0.9f, 2.0f))
+                        val sharpGain = if (prefs.aiEnhance >= 2) 0.75f else 0.50f
+                        val r = MultiFrame.refine(bmp, sharpGain, 12f, MultiFrame.K_FINE)
+                        if (r !== bmp) { bmp.recycle(); bmp = r }
+                    } else {
+                        if (noisy) MultiFrame.denoiseChroma(bmp)
+                        if (iso >= 800) MultiFrame.denoiseLuma(bmp, (nk * 0.7f).coerceAtLeast(1f))
+                    }
                 }
             } catch (t: Throwable) {}
             // Làm nét thêm của bộ lọc: giảm khi ảnh nhiễu (làm nét sẽ khuếch đại hạt) và khi máy đã làm nét rồi
@@ -442,11 +398,7 @@ object PhotoProcessor {
             }
         }
         if (shot.live != null) liveTL.set(LiveHint(null, 0, liveRef))
-        val uri = if (overwriteUri != null) {
-            overwriteFile(ctx, overwriteUri, out, "${base}.jpg", "image/jpeg")
-        } else {
-            saveFile(ctx, out, "${base}.jpg", "image/jpeg")
-        }
+        val uri = saveFile(ctx, out, "${base}.jpg", "image/jpeg")
         out.delete()
         return Saved(uri, base, thumb, big).also { it.fuseMsg = fuseMsg }
     }
@@ -787,24 +739,6 @@ object PhotoProcessor {
         values.put(MediaStore.Images.Media.IS_PENDING, 0)
         cr.update(uri, values, null, null)
         return uri
-    }
-
-    fun overwriteFile(ctx: Context, targetUri: Uri, file: File, fallbackName: String, mime: String): Uri {
-        val cr = ctx.contentResolver
-        return try {
-            val os = cr.openOutputStream(targetUri, "wt")
-                ?: cr.openFileDescriptor(targetUri, "wt")?.let { ParcelFileDescriptor.AutoCloseOutputStream(it) }
-                ?: throw IOException("Cannot reopen $targetUri")
-            os.use { o -> FileInputStream(file).use { it.copyTo(o); o.flush() } }
-            val values = ContentValues().apply {
-                put(MediaStore.Images.Media.SIZE, file.length())
-                put(MediaStore.Images.Media.DATE_MODIFIED, System.currentTimeMillis() / 1000L)
-            }
-            cr.update(targetUri, values, null, null)
-            targetUri
-        } catch (_: Throwable) {
-            saveFile(ctx, file, fallbackName, mime)
-        }
     }
 
     /** Giải mã ảnh đã xoay đúng chiều theo EXIF, rộng tối đa maxW. */

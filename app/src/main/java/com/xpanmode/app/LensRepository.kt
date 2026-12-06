@@ -4,6 +4,7 @@ import android.content.Context
 import android.graphics.ImageFormat
 import android.graphics.SurfaceTexture
 import android.hardware.camera2.CameraCharacteristics
+import android.hardware.camera2.CameraExtensionCharacteristics
 import android.hardware.camera2.CameraManager
 import android.hardware.camera2.CameraMetadata
 import android.os.Build
@@ -311,8 +312,32 @@ class LensRepository(ctx: Context) {
             val hz = hqSize(l)
             sb.append(tr("   HQ (độ phân giải tối đa): "))
                 .append(if (hz != null) "${hz.width}×${hz.height}" + (if (hqPick(l)?.second == true) tr(" (chế độ tối đa)") else tr(" (danh sách độ phân giải cao)")) else tr("máy không mở cho app"))
-                .append("\n\n")
+                .append("\n")
+            sb.append("   ColorOS Extensions: ").append(extensionSummary(l)).append("\n\n")
         }
         return sb.toString()
+    }
+
+    private fun extensionSummary(l: LensInfo): String {
+        if (Build.VERSION.SDK_INT < 31) return tr("Yêu cầu Android 12+")
+        val targetId = if (l.standalone) l.id else l.parentId ?: return tr("không hỗ trợ")
+        return try {
+            val exts = manager.getCameraExtensionCharacteristics(targetId).supportedExtensions
+            if (exts.isEmpty()) return tr("không mở cho app ngoài")
+            val names = exts.mapNotNull { ext ->
+                when (ext) {
+                    CameraExtensionCharacteristics.EXTENSION_AUTOMATIC -> "Auto"
+                    CameraExtensionCharacteristics.EXTENSION_HDR -> "HDR"
+                    CameraExtensionCharacteristics.EXTENSION_NIGHT -> "Night"
+                    CameraExtensionCharacteristics.EXTENSION_BOKEH -> "Bokeh"
+                    CameraExtensionCharacteristics.EXTENSION_FACE_RETOUCH -> "Face"
+                    else -> "Ext($ext)"
+                }
+            }
+            val label = if (names.isEmpty()) tr("không mở cho app ngoài") else names.joinToString(", ")
+            if (l.standalone) label else "$label (qua ID $targetId)"
+        } catch (_: Throwable) {
+            tr("không mở cho app ngoài")
+        }
     }
 }

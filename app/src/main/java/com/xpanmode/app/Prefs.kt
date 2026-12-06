@@ -79,10 +79,10 @@ class Prefs(ctx: Context) {
         get() = sp.getBoolean("app_isp", false)
         set(v) = sp.edit().putBoolean("app_isp", v).apply()
 
-    /** AI Offline làm mịn & tăng nét (GPU GLES 3.0 + xử lý ngầm): 0 = Tắt, 1 = Nhẹ (mặc định), 2 = Mạnh (ColorOS). */
+    /** AI Offline làm mịn & tăng nét: 0 = Tắt, 1 = Nhẹ, 2 = Mạnh (đa khung 12MP ngầm, mặc định), 3 = ColorOS AI gốc máy. */
     var aiEnhance: Int
-        get() = sp.getInt("ai_enhance", 1).coerceIn(0, 2)
-        set(v) = sp.edit().putInt("ai_enhance", v.coerceIn(0, 2)).apply()
+        get() = sp.getInt("ai_enhance", 2).coerceIn(0, 3)
+        set(v) = sp.edit().putInt("ai_enhance", v.coerceIn(0, 3)).apply()
 
     /** Chế độ HQ: in chữ LUNA ở góc trên-trái ảnh (nằm trong ảnh, mọi kiểu khung). Mặc định tắt. */
     var hqLogo: Boolean

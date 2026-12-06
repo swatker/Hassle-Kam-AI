@@ -86,12 +86,14 @@ class CameraController(
         @Volatile var nightArt = false
         /** UP đã chụp các khung qua xử lí của máy (không phải khung thô): PhotoProcessor làm nét nhẹ hơn để khỏi làm nét hai lần. */
         @Volatile var upDeviceIsp = false
+        /** Ảnh ghép đa khung AI ngầm (từ chụp thường zoom hoặc mức AI Mạnh) để đặt tên sạch và bật xử lý chống nhiễu vùng tối. */
+        @Volatile var aiMerged = false
     }
 
     /** Yêu cầu chụp thiếu sáng: thời gian phơi (giây), hệ số cần thêm sáng so với khung xem trước, máy có đang vững (chân máy) không. */
     private class NightPlan(val secs: Int, val boost: Float, val steady: Boolean, val longExp: Boolean = false)
 
-    private class Pending(val rawWanted: Boolean, val zoom: Float, val rotation: Int, val frames: Int = 1, val trail: Boolean = false, val night: NightPlan? = null, val rawHq: Boolean = false) {
+    private class Pending(val rawWanted: Boolean, val zoom: Float, val rotation: Int, val frames: Int = 1, val trail: Boolean = false, val night: NightPlan? = null, val rawHq: Boolean = false, val aiBurst: Boolean = false) {
         // --- chỉ dùng cho HQ RAW
         val rawFiles = ArrayList<File>()
         var rawW = 0
@@ -163,6 +165,8 @@ class CameraController(
 
     private companion object {
         const val MF_FRAMES = 5
+        /** Số khung burst AI ngầm cho chế độ chụp thường (mạnh hoặc khi zoom số >= 1.25x). */
+        const val AI_BURST_FRAMES = 4
         /** Số khung của chế độ UP (Ultra pixel): nhiều khung hơn để lấy thêm chi tiết thật từ các độ lệch dưới điểm ảnh (tốn thêm bộ nhớ + thời gian ghép). */
         const val UP_FRAMES = 9
         /** Khổ 4:3 (X2D II): mỗi khung 12,6 MP (gấp ~2 khung cắt 65:24) nên giảm số khung để thời gian ghép / bộ nhớ không gấp đôi. Tăng lên nếu máy dư RAM. */
@@ -204,6 +208,10 @@ class CameraController(
     fun applyFlashMode(m: Int) {
         handler.post { flashMode = m; if (m != 1) flashPulse = false; updatePreview() }
     }
+    /** Cho phép chụp burst 4 khung ngầm để ghép Super-Resolution 2x & khử nhiễu khi chụp thường. */
+    @Volatile var aiBurst = false
+    /** Luôn bật burst 4 khung ngay cả ở 1x (khi chọn mức AI Mạnh); khi false chỉ tự kích hoạt burst nếu zoom số >= 1.25x. */
+    @Volatile var aiBurstForce = false
     /** UP + "máy xử lí ảnh": không ép tắt khử nhiễu/làm nét của máy khi chụp các khung (giữ mặc định của máy). */
     @Volatile var upDeviceIsp = false
     /** Số khung mỗi lần bấm chụp ghép khung. */
@@ -397,7 +405,18 @@ class CameraController(
             previewSurface = ps
             val hqSz = if (hqActive) hqSize else null
             val jr = if (hqSz != null) ImageReader.newInstance(hqSz.width, hqSz.height, ImageFormat.JPEG, 1)
-            else ImageReader.newInstance(curJpeg.width, curJpeg.height, ImageFormat.JPEG, if (multiFrame) mfFrames + 1 else if (trailMode) TRAIL_FRAMES + 1 else if (nightMode) NIGHT_READER else 2)
+            else ImageReader.newInstance(
+                curJpeg.width,
+                curJpeg.height,
+                ImageFormat.JPEG,
+                when {
+                    multiFrame -> mfFrames + 1
+                    trailMode -> TRAIL_FRAMES + 1
+                    nightMode -> NIGHT_READER
+                    aiBurst -> AI_BURST_FRAMES + 2
+                    else -> 2
+                }
+            )
             jr.setOnImageAvailableListener({ r -> onJpeg(r) }, handler)
             jpegReader = jr
             val outs = ArrayList<OutputConfiguration>()
@@ -734,9 +753,15 @@ class CameraController(
             nightReq = null
             val nightNow = nr != null && nightMode && !multiFrame && !hqActive && !wantRaw && !trailMode
             val trailNow = trailMode && !multiFrame && !hqActive && !wantRaw && !nightNow
-            val nFrames = if (multiFrame && !hqActive && !wantRaw) mfFrames else if (trailNow) TRAIL_FRAMES else 1
+            val aiBurstNow = aiBurst && !multiFrame && !hqActive && !wantRaw && !trailNow && !nightNow && (aiBurstForce || zoom >= 1.25f)
+            val nFrames = when {
+                multiFrame && !hqActive && !wantRaw -> mfFrames
+                aiBurstNow -> AI_BURST_FRAMES
+                trailNow -> TRAIL_FRAMES
+                else -> 1
+            }
             val rawHqNow = rawHqActive && multiFrame && !hqActive && !wantRaw && nFrames == mfFrames && rawReader != null
-            val p = Pending(wantRaw, if (hwBase > 0f) 1f else zoom, rotation, nFrames, trailNow, if (nightNow) nr else null, rawHqNow)
+            val p = Pending(wantRaw, if (hwBase > 0f) 1f else zoom, rotation, nFrames, trailNow, if (nightNow) nr else null, rawHqNow, aiBurstNow)
             pending = p
             val afm = c.get(CameraCharacteristics.CONTROL_AF_AVAILABLE_MODES) ?: IntArray(0)
             val hasAf = afm.any { it != CameraMetadata.CONTROL_AF_MODE_OFF } && !manualFocus()
@@ -860,8 +885,8 @@ class CameraController(
                 val av = c.get(key) ?: return
                 if (av.contains(want)) b.set(req, want) else if (av.contains(fallback)) b.set(req, fallback)
             }
-            val deviceIspFrames = p.frames > 1 && upMode && upDeviceIsp
-            val lightIsp = if (p.frames > 1) MF_LIGHT_ISP else appIsp
+            val deviceIspFrames = (p.frames > 1 && upMode && upDeviceIsp) || p.aiBurst
+            val lightIsp = if (p.frames > 1 && !p.aiBurst) MF_LIGHT_ISP else appIsp
             if ((p.frames > 1 && !deviceIspFrames) || (p.frames <= 1 && appIsp)) {
                 // HQ (LUNA) luôn dùng khung thô; ảnh thường dùng khung thô khi bật "app xử lí": giảm khử nhiễu/làm nét của máy để app tự ghép và xử lý, đồng thời không gom khung sau lúc bấm.
                 hq2(CameraCharacteristics.NOISE_REDUCTION_AVAILABLE_NOISE_REDUCTION_MODES,
@@ -884,7 +909,7 @@ class CameraController(
                     if (pr != null) b.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, pr)
                 } catch (_: Exception) {}
             }
-            if (p.frames <= 1 && !p.trail && !appIsp) {
+            if ((p.frames <= 1 || p.aiBurst) && !p.trail && !appIsp) {
                 // Ảnh thường dùng xử lí của máy: xin chế độ CHẤT LƯỢNG CAO cho khử nhiễu / làm nét / tông màu / điểm chết / bù tối góc
                 // (khác với mặc định "ưu tiên tốc độ" của một số máy) -> chi tiết sạch, ít vỡ hạt khi phóng to.
                 hq(CameraCharacteristics.NOISE_REDUCTION_AVAILABLE_NOISE_REDUCTION_MODES,
@@ -1048,6 +1073,8 @@ class CameraController(
                 }
             }, 600)
         }
+
+        // ------------------------------------------------------------ ColorOS Auto / HDR Camera2 Extensions (API 31+)
         jr.setOnImageAvailableListener({ r ->
             val img = try { r.acquireNextImage() } catch (_: Throwable) { null }
             if (img != null) {
@@ -1436,6 +1463,155 @@ class CameraController(
         )
         val shot = ShotResult(jf, dng, meta, p.extra.toList(), p.frames > 1, p.trail, null, rawIn)
         shot.upDeviceIsp = upMode && upDeviceIsp
+        shot.aiMerged = p.aiBurst
         main.post { cb.onShot(shot) }
+    }
+
+    // ---------- Chụp bằng AI gốc của máy (ColorOS EXTENSION_AUTOMATIC / EXTENSION_HDR, Android 12+)
+    @Volatile var autoExtBroken = false
+
+    fun autoExtSupported(): Boolean {
+        if (Build.VERSION.SDK_INT < 31 || autoExtBroken) return false
+        val l = lens ?: return false
+        if (!l.standalone) return false
+        return try {
+            val mgr = ctx.getSystemService(Context.CAMERA_SERVICE) as CameraManager
+            val exts = mgr.getCameraExtensionCharacteristics(l.id).supportedExtensions
+            exts.contains(CameraExtensionCharacteristics.EXTENSION_AUTOMATIC) ||
+                exts.contains(CameraExtensionCharacteristics.EXTENSION_HDR)
+        } catch (_: Throwable) { false }
+    }
+
+    fun captureAutoExt(rotation: Int) {
+        handler.post {
+            val l = lens
+            val st = texture
+            if (Build.VERSION.SDK_INT < 31 || l == null || st == null) {
+                autoExtBroken = true
+                capture(rotation)
+                return@post
+            }
+            val z = zoom
+            val ratio = baseRatio
+            val prev = basePreview
+            val hq = wantHq
+            val reopen = Runnable { open(l, st, prev, false, ratio, hq) }
+            closeNow(Runnable {
+                try {
+                    startAutoExt(l, z, rotation, reopen)
+                } catch (_: Throwable) {
+                    autoExtBroken = true
+                    reopen.run()
+                    fail(tr("ColorOS Extension không khả dụng trên ống kính này — đang chuyển sang AI Đa khung"))
+                }
+            })
+        }
+    }
+
+    @SuppressLint("MissingPermission", "NewApi")
+    private fun startAutoExt(l: LensInfo, z: Float, rotation: Int, reopen: Runnable) {
+        val mgr = ctx.getSystemService(Context.CAMERA_SERVICE) as CameraManager
+        val ec = mgr.getCameraExtensionCharacteristics(l.id)
+        val ext = when {
+            ec.supportedExtensions.contains(CameraExtensionCharacteristics.EXTENSION_AUTOMATIC) ->
+                CameraExtensionCharacteristics.EXTENSION_AUTOMATIC
+            ec.supportedExtensions.contains(CameraExtensionCharacteristics.EXTENSION_HDR) ->
+                CameraExtensionCharacteristics.EXTENSION_HDR
+            else -> throw IllegalStateException("No auto/hdr extension")
+        }
+        val jSize = ec.getExtensionSupportedSizes(ext, ImageFormat.JPEG).maxByOrNull { it.width.toLong() * it.height }
+            ?: throw IllegalStateException("No extension JPEG size")
+        val pAll = ec.getExtensionSupportedSizes(ext, SurfaceTexture::class.java)
+        val pSize = pAll.filter { it.width * it.height >= 640 * 360 }.minByOrNull { it.width.toLong() * it.height }
+            ?: pAll.maxByOrNull { it.width.toLong() * it.height } ?: throw IllegalStateException("No extension preview size")
+
+        val dummy = SurfaceTexture(true)
+        dummy.setDefaultBufferSize(pSize.width, pSize.height)
+        val prevSurf = Surface(dummy)
+        val jr = ImageReader.newInstance(jSize.width, jSize.height, ImageFormat.JPEG, 2)
+        var finished = false
+        var dev: CameraDevice? = null
+        var extSession: CameraExtensionSession? = null
+
+        fun end(file: File?, err: String?) {
+            if (finished) return
+            finished = true
+            try { extSession?.close() } catch (_: Throwable) {}
+            try { dev?.close() } catch (_: Throwable) {}
+            try { jr.close() } catch (_: Throwable) {}
+            try { prevSurf.release() } catch (_: Throwable) {}
+            try { dummy.release() } catch (_: Throwable) {}
+            handler.postDelayed({
+                reopen.run()
+                if (file != null) {
+                    val meta = ShotMeta(
+                        exposureNs = lastExposureNs, iso = lastIso, aperture = l.aperture, focalMm = l.focalMm,
+                        eq35 = l.eq35, zoom = z, rotation = rotation
+                    )
+                    val shot = ShotResult(file, null, meta)
+                    main.post { cb.onShot(shot) }
+                } else {
+                    autoExtBroken = true
+                    fail(err ?: tr("ColorOS Extension không trả ảnh — thử chọn mức AI: Mạnh"))
+                }
+            }, 450)
+        }
+
+        jr.setOnImageAvailableListener({ r ->
+            val img = try { r.acquireNextImage() } catch (_: Throwable) { null }
+            if (img != null) {
+                var f: File? = null
+                try {
+                    val buf = img.planes[0].buffer
+                    val bytes = ByteArray(buf.remaining())
+                    buf.get(bytes)
+                    f = File(ctx.cacheDir, "ext_auto_${System.nanoTime()}.jpg")
+                    f.writeBytes(bytes)
+                } catch (_: Throwable) {
+                    f = null
+                }
+                try { img.close() } catch (_: Throwable) {}
+                end(f, if (f == null) tr("Không đọc được ảnh từ ColorOS Extension") else null)
+            }
+        }, handler)
+        handler.postDelayed({ end(null, tr("ColorOS Extension quá giờ chờ")) }, 12000)
+
+        mgr.openCamera(l.id, executor, object : CameraDevice.StateCallback() {
+            override fun onOpened(d: CameraDevice) {
+                dev = d
+                try {
+                    val outs = listOf(OutputConfiguration(prevSurf), OutputConfiguration(jr.surface))
+                    val cfg = ExtensionSessionConfiguration(ext, outs, executor, object : CameraExtensionSession.StateCallback() {
+                        override fun onConfigured(s: CameraExtensionSession) {
+                            extSession = s
+                            try {
+                                val pb = d.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW)
+                                pb.addTarget(prevSurf)
+                                s.setRepeatingRequest(pb.build(), executor, object : CameraExtensionSession.ExtensionCaptureCallback() {})
+                                handler.postDelayed({
+                                    if (finished) return@postDelayed
+                                    try {
+                                        val sb = d.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE)
+                                        sb.addTarget(jr.surface)
+                                        sb.set(CaptureRequest.JPEG_ORIENTATION, 0)
+                                        sb.set(CaptureRequest.JPEG_QUALITY, 100.toByte())
+                                        s.capture(sb.build(), executor, object : CameraExtensionSession.ExtensionCaptureCallback() {
+                                            override fun onCaptureFailed(session: CameraExtensionSession, request: CaptureRequest) {
+                                                end(null, tr("ColorOS Extension chụp thất bại"))
+                                            }
+                                        })
+                                    } catch (t: Throwable) { end(null, tr("Lỗi chụp Extension ({0})", t.javaClass.simpleName)) }
+                                }, 350)
+                            } catch (t: Throwable) { end(null, tr("Lỗi xem trước Extension ({0})", t.javaClass.simpleName)) }
+                        }
+                        override fun onConfigureFailed(s: CameraExtensionSession) { end(null, tr("ColorOS không cho mở Extension")) }
+                        override fun onClosed(s: CameraExtensionSession) {}
+                    })
+                    d.createExtensionSession(cfg)
+                } catch (t: Throwable) { end(null, tr("Lỗi phiên Extension ({0})", t.javaClass.simpleName)) }
+            }
+            override fun onDisconnected(d: CameraDevice) { end(null, tr("Camera bị ngắt")) }
+            override fun onError(d: CameraDevice, e: Int) { end(null, tr("Lỗi camera ({0})", e)) }
+        })
     }
 }

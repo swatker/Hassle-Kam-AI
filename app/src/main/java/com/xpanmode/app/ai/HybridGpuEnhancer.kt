@@ -357,22 +357,14 @@ void main() {
     float crSum = centerYcc.z;
     float chromaWeightSum = 1.0;
 
-    float edgeSigma = max(uEdgeThreshold, 0.02);
+    float edgeSigma = max(uEdgeThreshold, 0.03);
     float chromaSigma = max(uEdgeThreshold * 1.8, 0.05);
 
     for (int dy = -2; dy <= 2; dy++) {
         for (int dx = -2; dx <= 2; dx++) {
             if (dx == 0 && dy == 0) continue;
-            vec2 offset = vec2(float(dx), float(dy)) * uTexelSize;
-            vec3 nYcc = rgbToYCbCr(texture(uTexture, vTexCoord + offset).rgb);
             float dist2 = float(dx * dx + dy * dy);
             float spatialW = exp(-dist2 / 6.0);
-
-            float dY = nYcc.x - centerYcc.x;
-            float rangeLumaW = exp(-(dY * dY) / (2.0 * edgeSigma * edgeSigma));
-            float wl = spatialW * rangeLumaW * uLumaDenoise * 0.65;
-            lumaSum += nYcc.x * wl;
-            lumaWeightSum += wl;
 
             vec2 cOffset = vec2(float(dx) * 2.0, float(dy) * 2.0) * uTexelSize;
             vec3 cYcc = rgbToYCbCr(texture(uTexture, vTexCoord + cOffset).rgb);
@@ -385,8 +377,9 @@ void main() {
         }
     }
 
+    // Keep Luma (centerYcc.x) 100% sharp; suppress color blotches on Cb/Cr only
     vec3 outYcc = vec3(
-        lumaSum / lumaWeightSum,
+        centerYcc.x,
         cbSum / chromaWeightSum,
         crSum / chromaWeightSum
     );
@@ -433,12 +426,12 @@ void main() {
     float gx = luma(ne + 2.0 * e + se) - luma(nw + 2.0 * w + sw);
     float gy = luma(sw + 2.0 * s + se) - luma(nw + 2.0 * n + ne);
     float localEdge = sqrt(gx * gx + gy * gy);
-    float detailMask = smoothstep(0.015, 0.08, localEdge);
+    float detailMask = smoothstep(0.025, 0.10, localEdge);
 
-    vec3 highDetail = clamp(c - blur3, -0.18, 0.18);
-    vec3 midDetail  = clamp(blur3 - blur5, -0.14, 0.14);
+    vec3 highDetail = clamp(c - blur3, -0.12, 0.12);
+    vec3 midDetail  = clamp(blur3 - blur5, -0.10, 0.10);
 
-    vec3 enhanced = c + highDetail * (uSharpen * 1.15 * detailMask) + midDetail * (uMicroContrast * 0.85);
+    vec3 enhanced = c + highDetail * (uSharpen * 1.10 * detailMask) + midDetail * (uMicroContrast * 0.75);
 
     float y = luma(enhanced);
     float shadowFactor = (1.0 - smoothstep(0.0, 0.45, y)) * uShadowLift;
