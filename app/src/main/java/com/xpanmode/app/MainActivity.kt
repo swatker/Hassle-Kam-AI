@@ -1045,9 +1045,11 @@ class MainActivity : Activity(), CameraController.Callback {
         cam.flashMode = prefs.flash
         cam.liveMode = prefs.liveArt && !prefs.hq && !prefs.night && !prefs.longExp   // luồng YUV cho Live Art (đổi chế độ -> mở lại camera)
         cam.multiFrame = prefs.hq     // HQ: chụp 50MP thật nếu máy cho, không thì ghép nhiều khung
-        // Neural AI 2xNomosUni tự xử lý khử nhiễu & siêu phân giải 2x từ 1 khung, giúp chụp nhanh tức thì
-        cam.aiBurst = false
-        cam.aiBurstForce = false
+        val aiLvl = AiEnhanceLevel.fromCode(prefs.aiEnhance)
+        val allowAiBurst = !prefs.hq && !prefs.night && !prefs.longExp && !prefs.liveArt && !prefs.lightTrail &&
+            (aiLvl == AiEnhanceLevel.LIGHT || aiLvl == AiEnhanceLevel.STRONG)
+        cam.aiBurst = allowAiBurst
+        cam.aiBurstForce = allowAiBurst && aiLvl == AiEnhanceLevel.STRONG
         cam.open(e.lens, st, repo.previewSize(e.lens), prefs.saveRaw, e.ratio / e.zoom, prefs.hq)
     }
 
@@ -1418,7 +1420,7 @@ class MainActivity : Activity(), CameraController.Callback {
             }
             if (!autoExtWarned) {
                 autoExtWarned = true
-                toast(tr("Ống kính này không mở ColorOS Extension — dùng Neural AI"))
+                toast(tr("Ống kính này không mở ColorOS Extension — dùng bộ khử nhiễu của app"))
             }
         }
         cam.capture(rotation)
@@ -1827,9 +1829,9 @@ class MainActivity : Activity(), CameraController.Callback {
         if (::aiBadge.isInitialized) {
             if (bgQueueCount > 0) {
                 aiBadge.text = if (bgProgressPct > 0) {
-                    "AI ${bgProgressPct}%${if (bgQueueCount > 1) " · $bgQueueCount" else ""}"
+                    "Xử lý ${bgProgressPct}%${if (bgQueueCount > 1) " · $bgQueueCount" else ""}"
                 } else {
-                    "AI · $bgQueueCount"
+                    "Xử lý · $bgQueueCount"
                 }
                 aiBadge.visibility = View.VISIBLE
             } else {

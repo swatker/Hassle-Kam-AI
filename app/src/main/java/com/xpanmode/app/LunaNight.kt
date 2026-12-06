@@ -35,15 +35,15 @@ object LunaNight {
     private const val MAX_PX = 9_000_000L     // quá ngưỡng này thì giải mã giảm 2x/4x (như gộp điểm ảnh của máy ảnh khi chụp đêm)
     private const val MAX_USED = 28           // số khung tối đa được ghép
     private const val MAX_INFLIGHT = 3        // khung chờ xử lý tối đa; đến sau sẽ bị bỏ (xử lý không kịp tốc độ chụp)
-    private const val KEY = 0.06f             // độ sáng trung vị mục tiêu (tuyến tính) ~ mức máy tự phơi; ảnh đã đạt thì không nâng
-    private const val A_MIN = 0.50f           // giới hạn mức nâng bóng tối. Đo trên ảnh thật: 0.60 làm vùng tối kém xa ảnh của camera máy (phân vị 25%: 7 so với 23); 0.50 + KEY 0.06 cho ngang ảnh máy mà điểm đen vẫn ~1-2
-    private const val BP_MAX = 0.004f
+    private const val KEY = 0.036f            // độ sáng trung vị mục tiêu (tuyến tính): không nâng bóng tối quá đà làm nền đêm thành xám
+    private const val A_MIN = 0.64f           // giới hạn mức nâng bóng tối: giữ vùng đen thật sâu và chắc
+    private const val BP_MAX = 0.012f
     private const val SAT = 1.0f
     private const val WB_STRENGTH = 0.25f     // cân bằng trắng một phần (0 = giữ nguyên ám màu của đèn, 1 = xám trung tính hoàn toàn); gần app camera gốc (tường trắng ra trắng)
-    private const val GRADE_CONTRAST = 0.22f  // đường cong S kiểu phim: đen sâu, chuyển sáng mượt, highlight tròn
-    private const val BPC_MAX = 0.006f        // điểm đen TỪNG KÊNH tối đa (JPEG tối: mỗi kênh có mức đen khác nhau -> trừ chung một mức sẽ để lại ám màu tím hồng)
-    private const val CH0 = 0.0006f           // dưới mức này (tuyến tính, trước khi nâng sáng) màu không còn đáng tin -> xám trung tính
-    private const val CH1 = 0.008f            // trên mức này giữ đủ màu; ở giữa chuyển mềm
+    private const val GRADE_CONTRAST = 0.32f  // đường cong S kiểu phim: đen sâu chắc, chuyển sáng mượt, highlight tròn
+    private const val BPC_MAX = 0.015f        // điểm đen TỪNG KÊNH tối đa (triệt ám màu vùng tối trước khi tone mapping)
+    private const val CH0 = 0.0015f           // dưới mức này (tuyến tính, trước khi nâng sáng) màu không còn đáng tin -> xám trung tính
+    private const val CH1 = 0.014f            // trên mức này giữ đủ màu; ở giữa chuyển mềm
     private const val G0 = 0.25f
     private const val G1 = 0.70f
     private const val KNEE = 0.80f
@@ -452,9 +452,9 @@ object LunaNight {
             fun pct(p: Float): Float = pctH(histAll, p)
             // điểm đen riêng từng kênh: kênh có mức đen thấp hơn (thường là lục) không bị trừ quá tay, kênh cao hơn (đỏ/lam) được trừ đủ
             // -> bóng tối hết ám tím hồng (đỏ + lam dư so với lục) trước khi bị nâng sáng hàng chục lần
-            val bpR = min(pctH(histR, 0.002f) * 0.9f, BPC_MAX)
-            val bpG = min(pctH(histG, 0.002f) * 0.9f, BPC_MAX)
-            val bpB = min(pctH(histB, 0.002f) * 0.9f, BPC_MAX)
+            val bpR = min(pctH(histR, 0.008f) * 0.85f, BPC_MAX)
+            val bpG = min(pctH(histG, 0.008f) * 0.85f, BPC_MAX)
+            val bpB = min(pctH(histB, 0.008f) * 0.85f, BPC_MAX)
             // cân bằng trắng một phần: kéo trung bình dải giữa về trung tính theo WB_STRENGTH (kiểm soát để không biến cảnh ấm thật thành xám)
             var wR = 1f
             var wG = 1f
@@ -473,7 +473,7 @@ object LunaNight {
             val invR = 1f / (1f - bpR)
             val invG = 1f / (1f - bpG)
             val invB = 1f / (1f - bpB)
-            val bp = min(pct(0.002f) * 0.8f, BP_MAX)
+            val bp = min(pct(0.008f) * 0.80f, BP_MAX)
             val invBp = 1f / (1f - bp)
             val medY = max((pct(0.5f) - bp) * invBp, 1e-4f)
             // mức nâng bóng tối: đưa trung vị lên KEY bằng hàm mũ a<1 trên lớp nền (ảnh đã đủ sáng thì a=1: không nâng)
@@ -596,8 +596,8 @@ object LunaNight {
                         // vùng đã sáng (đèn, cửa sổ) mờ dần về độ lợi 1 -> không cháy
                         val t = ((yp - G0) / (G1 - G0)).coerceIn(0f, 1f)
                         lnf *= 1f - t * t * (3f - 2f * t)
-                        // điểm gần đen thật (dưới ~0.0002..0.002 tuyến tính) không được nâng: giữ đen chắc, không bị xám và không khuếch đại nhiễu
-                        lnf *= sstep(0.0002f, 0.002f, yp)
+                        // điểm gần đen thật (dưới ~0.0012..0.010 tuyến tính) không được nâng: giữ đen sâu, không bị xám và không khuếch đại nhiễu
+                        lnf *= sstep(0.0012f, 0.010f, yp)
                         if (lnf > 0f) {
                             val gn = exp(lnf)
                             r *= gn; g *= gn; b *= gn

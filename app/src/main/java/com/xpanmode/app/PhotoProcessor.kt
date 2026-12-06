@@ -277,10 +277,15 @@ object PhotoProcessor {
         }
         dec.recycle()
         if (merged) {
-            if (shot.aiMerged && m.iso >= 600) {
+            if (shot.aiMerged) {
                 try {
-                    MultiFrame.denoiseChroma(bmp)
-                    denoiseShadows(bmp, (Math.sqrt(m.iso / 400.0).toFloat() * 0.9f).coerceIn(1.0f, 2.2f))
+                    if (m.iso >= 300) {
+                        MultiFrame.denoiseChroma(bmp)
+                        if (m.iso >= 800) MultiFrame.denoiseChroma(bmp)
+                    }
+                    if (m.iso >= 400) {
+                        denoiseShadows(bmp, (Math.sqrt(m.iso / 350.0).toFloat() * 1.05f).coerceIn(1.0f, 2.5f))
+                    }
                 } catch (_: Throwable) {}
             }
             // ảnh ghép 2×: làm nét cạnh có chọn lọc trên độ sáng (không làm mịn -> không mờ, cổng nhiễu -> không nát hạt)
@@ -326,28 +331,36 @@ object PhotoProcessor {
                     r = MultiFrame.refine(bmp, 0.8f / nk, 10f, MultiFrame.K_FINE)
                     if (r !== bmp) { bmp.recycle(); bmp = r }
                 } else {
-                    // Ảnh thường: nếu bật Neural AI (1=Nhẹ, 2=Mạnh) thì giữ nguyên chi tiết gốc cho mạng nơ-ron tự khử nhiễu & tái tạo nét;
-                    // chỉ dọn CPU khi chọn mức 3 (ColorOS Extension) hoặc mức 0 (Tắt).
-                    if (prefs.aiEnhance == 3) {
-                        if (iso >= 300) MultiFrame.denoiseChroma(bmp)
-                        if (iso >= 500) denoiseShadows(bmp, (Math.sqrt(iso / 400.0).toFloat() * 0.85f).coerceIn(0.9f, 2.0f))
-                        val r = MultiFrame.refine(bmp, 0.55f, 12f, MultiFrame.K_FINE)
+                    // Ảnh thường: khử nhiễu màu & khử nhiễu riêng vùng tối theo ISO, bảo toàn chi tiết sáng (không làm mờ ảnh)
+                    if (prefs.aiEnhance > 0) {
+                        if (iso >= 250) {
+                            MultiFrame.denoiseChroma(bmp)
+                            if (iso >= 700) MultiFrame.denoiseChroma(bmp)
+                        }
+                        if (iso >= 350) {
+                            val shadowStrength = (Math.sqrt(iso / 350.0).toFloat() * if (prefs.aiEnhance == 2) 1.15f else 0.90f).coerceIn(0.95f, 2.5f)
+                            denoiseShadows(bmp, shadowStrength)
+                        }
+                        if (iso >= 1600) {
+                            MultiFrame.denoiseLuma(bmp, (nk * 0.55f).coerceIn(0.9f, 1.5f))
+                        }
+                        val r = MultiFrame.refine(bmp, 0.50f, 14f, MultiFrame.K_FINE)
                         if (r !== bmp) { bmp.recycle(); bmp = r }
-                    } else if (prefs.aiEnhance == 0) {
+                    } else {
                         if (noisy) MultiFrame.denoiseChroma(bmp)
                         if (iso >= 800) MultiFrame.denoiseLuma(bmp, (nk * 0.7f).coerceAtLeast(1f))
                     }
                 }
             } catch (t: Throwable) {}
-            // Làm nét thêm của bộ lọc: giảm khi ảnh nhiễu; bỏ qua nếu chuẩn bị qua Neural AI để tránh méo hạt
-            if (filter.sharp > 0f && prefs.aiEnhance !in 1..2) sharpen(bmp, filter.sharp * (if (prefs.appIsp) 0.9f else 0.45f) / nk)
+            // Làm nét nhẹ theo bộ lọc hiện hành (giảm khi ISO cao để không đẩy nhiễu)
+            if (filter.sharp > 0f) sharpen(bmp, filter.sharp * (if (prefs.appIsp) 0.9f else 0.40f) / nk)
         }
         var aiResultInfo: String? = null
         if (prefs.aiEnhance > 0) {
             val tAi0 = SystemClock.elapsedRealtime()
             try {
                 val aiLevel = AiEnhanceLevel.fromCode(prefs.aiEnhance)
-                val enhanced = AiEnhancerHolder.enhance(ctx, bmp, aiLevel, m.iso, alreadyMerged = merged) { pct ->
+                val enhanced = AiEnhancerHolder.enhance(ctx, bmp, aiLevel, m.iso, alreadyMerged = merged, isNight = shot.nightArt) { pct ->
                     com.xpanmode.app.ai.AiBackgroundService.reportProgress(ctx, pct)
                     progress?.invoke(pct)
                 }
@@ -358,12 +371,12 @@ object PhotoProcessor {
                 val dtSec = String.format(Locale.US, "%.1f", (SystemClock.elapsedRealtime() - tAi0) / 1000.0)
                 val err = AiEnhancerHolder.lastError
                 aiResultInfo = if (err != null) {
-                    "AI fallback ($err)"
+                    "Xử lý fallback ($err)"
                 } else {
-                    "AI (${AiEnhancerHolder.lastBackend}) · ${bmp.width}×${bmp.height} · ${dtSec}s"
+                    "Xử lý xong (${AiEnhancerHolder.lastBackend}) · ${bmp.width}×${bmp.height} · ${dtSec}s"
                 }
             } catch (t: Throwable) {
-                aiResultInfo = "AI lỗi: ${errText(t)}"
+                aiResultInfo = "Lỗi xử lý: ${errText(t)}"
             }
         }
         tRefined = System.nanoTime()
@@ -444,7 +457,7 @@ object PhotoProcessor {
         if (prefs.aiEnhance > 0) {
             try {
                 val aiLevel = AiEnhanceLevel.fromCode(prefs.aiEnhance)
-                val enhanced = AiEnhancerHolder.enhance(ctx, bmp, aiLevel, m.iso, alreadyMerged = true)
+                val enhanced = AiEnhancerHolder.enhance(ctx, bmp, aiLevel, m.iso, alreadyMerged = true, isNight = true)
                 if (enhanced !== bmp) { bmp.recycle(); bmp = enhanced }
             } catch (_: Throwable) {}
         }
@@ -548,7 +561,7 @@ object PhotoProcessor {
         if (prefs.aiEnhance > 0) {
             try {
                 val aiLevel = AiEnhanceLevel.fromCode(prefs.aiEnhance)
-                val enhanced = AiEnhancerHolder.enhance(ctx, bmp, aiLevel, m0.iso, alreadyMerged = true)
+                val enhanced = AiEnhancerHolder.enhance(ctx, bmp, aiLevel, m0.iso, alreadyMerged = true, isNight = true)
                 if (enhanced !== bmp) { bmp.recycle(); bmp = enhanced }
             } catch (_: Throwable) {}
         }
@@ -613,9 +626,9 @@ object PhotoProcessor {
                 for (i in a.indices) {
                     val pa = a[i]
                     val l = (299 * ((pa shr 16) and 255) + 587 * ((pa shr 8) and 255) + 114 * (pa and 255)) / 1000
-                    if (l >= 150) continue
-                    // 1 khi l <= 70, giảm mượt về 0 ở l = 150
-                    val t = if (l <= 70) 1f else ((150 - l) / 80f)
+                    if (l >= 175) continue
+                    // 1 khi l <= 85, giảm mượt về 0 ở l = 175
+                    val t = if (l <= 85) 1f else ((175 - l) / 90f)
                     val k = (t * t * (3f - 2f * t) * 256f).toInt()
                     if (k <= 0) continue
                     val pb = b[i]

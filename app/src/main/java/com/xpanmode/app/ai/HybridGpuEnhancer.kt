@@ -16,32 +16,38 @@ import kotlin.math.min
 
 /**
  * Offline OpenGL ES 3.0 tiled computational enhancer preserving Hassle Kam's LUT/filter grading:
- * Pass 1: YCbCr Chroma Bilateral + Luma Edge-Preserving Bilateral denoise.
- * Pass 2: Sobel-masked detail sharpening + micro-contrast + gentle tone shaping.
+ * Pass 1: YCbCr Chroma-only Bilateral denoise (keeps Luma 100% sharp).
+ * Pass 2: Shadow-gated micro-contrast/sharpen + deep-black toe curve + neutral near-black desaturation.
  */
 class HybridGpuEnhancer : ImageEnhancer {
     override val name: String = "Hybrid GPU Enhancer (GLES 3.0)"
     private val fallback = CpuFallbackEnhancer()
+    @Volatile var usedFallback: Boolean = false
+        private set
 
     override fun enhance(
         source: Bitmap,
         level: AiEnhanceLevel,
         iso: Int,
         alreadyMerged: Boolean,
+        isNight: Boolean,
         onProgress: ((Int) -> Unit)?
     ): Bitmap {
         if (level == AiEnhanceLevel.OFF) return source
-        val params = level.paramsFor(iso, alreadyMerged)
+        val params = level.paramsFor(iso, alreadyMerged, isNight)
+        usedFallback = false
+        onProgress?.invoke(15)
         val out = try {
-            runGpuPipeline(source, params)
+            runGpuPipeline(source, params, onProgress)
         } catch (_: Throwable) {
-            fallback.enhance(source, level, iso, alreadyMerged, onProgress)
+            usedFallback = true
+            fallback.enhance(source, level, iso, alreadyMerged, isNight, onProgress)
         }
         onProgress?.invoke(100)
         return out
     }
 
-    private fun runGpuPipeline(source: Bitmap, params: AiGpuParams): Bitmap {
+    private fun runGpuPipeline(source: Bitmap, params: AiGpuParams, onProgress: ((Int) -> Unit)?): Bitmap {
         val srcBitmap = if (source.config == Bitmap.Config.ARGB_8888) {
             source
         } else {
@@ -101,6 +107,8 @@ class HybridGpuEnhancer : ImageEnhancer {
                         processedTile.getPixels(pixels, 0, innerW, cropOffsetX, cropOffsetY, innerW, innerH)
                         processedTile.recycle()
                         outBitmap.setPixels(pixels, 0, innerW, left, top, innerW, innerH)
+                        val progressPct = 20 + ((top + innerH) * 75 / fullH).coerceIn(0, 75)
+                        onProgress?.invoke(progressPct)
 
                         left += innerW
                     }
@@ -177,7 +185,8 @@ class HybridGpuEnhancer : ImageEnhancer {
             GLES20.glUniform2f(GLES20.glGetUniformLocation(sharpenProgram, "uTexelSize"), 1f / w, 1f / h)
             GLES20.glUniform1f(GLES20.glGetUniformLocation(sharpenProgram, "uSharpen"), params.sharpenStrength)
             GLES20.glUniform1f(GLES20.glGetUniformLocation(sharpenProgram, "uMicroContrast"), params.microContrast)
-            GLES20.glUniform1f(GLES20.glGetUniformLocation(sharpenProgram, "uShadowLift"), params.shadowLift)
+            GLES20.glUniform1f(GLES20.glGetUniformLocation(sharpenProgram, "uBlackDepth"), params.blackDepth)
+            GLES20.glUniform1f(GLES20.glGetUniformLocation(sharpenProgram, "uDarkDesat"), params.darkDesat)
             GLES20.glUniform1f(GLES20.glGetUniformLocation(sharpenProgram, "uHighlightCompress"), params.highlightCompress)
             GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
             GLES20.glFinish()
@@ -401,7 +410,8 @@ uniform sampler2D uTexture;
 uniform vec2 uTexelSize;
 uniform float uSharpen;
 uniform float uMicroContrast;
-uniform float uShadowLift;
+uniform float uBlackDepth;
+uniform float uDarkDesat;
 uniform float uHighlightCompress;
 in vec2 vTexCoord;
 out vec4 fragColor;
@@ -434,17 +444,36 @@ void main() {
     float gx = luma(ne + 2.0 * e + se) - luma(nw + 2.0 * w + sw);
     float gy = luma(sw + 2.0 * s + se) - luma(nw + 2.0 * n + ne);
     float localEdge = sqrt(gx * gx + gy * gy);
-    float detailMask = smoothstep(0.025, 0.10, localEdge);
+    // Bảo vệ vùng tối/đen khỏi bị làm nét khuếch đại hạt nhiễu
+    float shadowGate = smoothstep(0.08, 0.22, luma(c));
+    float detailMask = smoothstep(0.025, 0.10, localEdge) * shadowGate;
 
-    vec3 highDetail = clamp(c - blur3, -0.12, 0.12);
-    vec3 midDetail  = clamp(blur3 - blur5, -0.10, 0.10);
+    vec3 highDetail = clamp(c - blur3, -0.10, 0.10);
+    vec3 midDetail  = clamp(blur3 - blur5, -0.08, 0.08);
 
-    vec3 enhanced = c + highDetail * (uSharpen * 1.10 * detailMask) + midDetail * (uMicroContrast * 0.75);
+    vec3 enhanced = clamp(
+        c + highDetail * (uSharpen * 1.10 * detailMask) + midDetail * (uMicroContrast * 0.70 * shadowGate),
+        0.0,
+        1.0
+    );
 
     float y = luma(enhanced);
-    float shadowFactor = (1.0 - smoothstep(0.0, 0.45, y)) * uShadowLift;
-    float highlightFactor = smoothstep(0.60, 1.0, y) * uHighlightCompress;
-    enhanced = clamp(enhanced + shadowFactor - highlightFactor, 0.0, 1.0);
+    if (y > 0.0001) {
+        if (uBlackDepth > 0.0 && y < 0.28) {
+            float t = clamp(1.0 - y / 0.28, 0.0, 1.0);
+            float bw = t * t * (3.0 - 2.0 * t);
+            float blackScale = clamp(1.0 - uBlackDepth * 0.72 * bw, 0.15, 1.0);
+            enhanced *= blackScale;
+            y *= blackScale;
+        }
+        if (uDarkDesat > 0.0 && y < 0.10) {
+            float dt = clamp(1.0 - y / 0.10, 0.0, 1.0);
+            float satKeep = clamp(1.0 - uDarkDesat * dt * dt, 0.0, 1.0);
+            enhanced = mix(vec3(y), enhanced, satKeep);
+        }
+    }
+    float highlightFactor = smoothstep(0.68, 1.0, y) * uHighlightCompress;
+    enhanced = clamp(enhanced - highlightFactor, 0.0, 1.0);
 
     fragColor = vec4(enhanced, centerSample.a);
 }

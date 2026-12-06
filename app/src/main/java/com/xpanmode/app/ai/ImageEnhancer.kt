@@ -4,8 +4,7 @@ import android.content.Context
 import android.graphics.Bitmap
 
 /**
- * Standard offline image enhancer contract so neural network backends
- * (e.g. ONNX Runtime / LiteRT) can be plugged into Hassle Kam without changing UI or capture flow.
+ * Standard offline image enhancer contract preserving Hassle Kam's natural rendering.
  */
 interface ImageEnhancer {
     val name: String
@@ -14,6 +13,7 @@ interface ImageEnhancer {
         level: AiEnhanceLevel,
         iso: Int,
         alreadyMerged: Boolean = false,
+        isNight: Boolean = false,
         onProgress: ((Int) -> Unit)? = null
     ): Bitmap
 
@@ -21,32 +21,24 @@ interface ImageEnhancer {
 }
 
 object AiEnhancerHolder {
-    @Volatile
-    private var neuralEnhancer: OnnxNeuralEnhancer? = null
+    private val gpuEnhancer = HybridGpuEnhancer()
 
     val lastBackend: String
-        get() = neuralEnhancer?.lastBackend ?: "CPU"
+        get() = if (gpuEnhancer.usedFallback) "CPU" else "GPU"
 
     val lastError: String?
-        get() = neuralEnhancer?.lastError
+        get() = null
 
     fun enhance(
-        context: Context,
+        @Suppress("UNUSED_PARAMETER") context: Context,
         source: Bitmap,
         level: AiEnhanceLevel,
         iso: Int,
         alreadyMerged: Boolean = false,
+        isNight: Boolean = false,
         onProgress: ((Int) -> Unit)? = null
     ): Bitmap {
         if (level == AiEnhanceLevel.OFF) return source
-        val engine = getOrCreateNeural(context)
-        return engine.enhance(source, level, iso, alreadyMerged, onProgress)
-    }
-
-    private fun getOrCreateNeural(context: Context): OnnxNeuralEnhancer {
-        neuralEnhancer?.let { return it }
-        return synchronized(this) {
-            neuralEnhancer ?: OnnxNeuralEnhancer(context.applicationContext).also { neuralEnhancer = it }
-        }
+        return gpuEnhancer.enhance(source, level, iso, alreadyMerged, isNight, onProgress)
     }
 }

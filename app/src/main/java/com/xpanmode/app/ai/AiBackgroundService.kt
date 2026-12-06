@@ -97,12 +97,12 @@ class AiBackgroundService : Service() {
             Notification.Builder(this)
         }
         val text = if (pct > 0) {
-            "Đang tái tạo AI: $pct% (còn $pending ảnh)..."
+            "Đang khử nhiễu & tối ưu đen sâu: $pct% (còn $pending ảnh)..."
         } else {
             "Còn $pending ảnh đang xử lý..."
         }
         return builder
-            .setContentTitle("Hassle Kam AI đang xử lý ngầm")
+            .setContentTitle("Hassle Kam đang xử lý ảnh ngầm")
             .setContentText(text)
             .setProgress(100, pct.coerceIn(0, 100), pct <= 0)
             .setSmallIcon(android.R.drawable.ic_menu_camera)
@@ -147,8 +147,8 @@ class AiBackgroundService : Service() {
                     Notification.Builder(context)
                 }
                 val notif = builder
-                    .setContentTitle("Hassle Kam AI đang xử lý ngầm")
-                    .setContentText("Đang tái tạo AI: $pct% (còn $pending ảnh)...")
+                    .setContentTitle("Hassle Kam đang xử lý ảnh ngầm")
+                    .setContentText("Đang khử nhiễu & tối ưu đen sâu: $pct% (còn $pending ảnh)...")
                     .setProgress(100, pct.coerceIn(0, 100), false)
                     .setSmallIcon(android.R.drawable.ic_menu_camera)
                     .setOngoing(true)

@@ -4,8 +4,7 @@ import android.graphics.Bitmap
 import kotlin.math.abs
 
 /**
- * CPU chroma-only YCbCr denoise + adaptive detail sharpen fallback when GLES 3.0 is unavailable.
- * Keeps Luma intact so scene details are never softened.
+ * CPU chroma-only YCbCr denoise + shadow-gated sharpen + deep-black toe fallback when GLES 3.0 is unavailable.
  */
 class CpuFallbackEnhancer : ImageEnhancer {
     override val name: String = "CPU Fallback Enhancer"
@@ -15,10 +14,11 @@ class CpuFallbackEnhancer : ImageEnhancer {
         level: AiEnhanceLevel,
         iso: Int,
         alreadyMerged: Boolean,
+        isNight: Boolean,
         onProgress: ((Int) -> Unit)?
     ): Bitmap {
         if (level == AiEnhanceLevel.OFF) return source
-        val params = level.paramsFor(iso, alreadyMerged)
+        val params = level.paramsFor(iso, alreadyMerged, isNight)
         val w = source.width
         val h = source.height
         val src = IntArray(w * h)
@@ -80,6 +80,7 @@ class CpuFallbackEnhancer : ImageEnhancer {
                 denoised[idx] = (cPx and 0xFF000000.toInt()) or (r shl 16) or (g shl 8) or b
             }
         }
+        onProgress?.invoke(60)
 
         val out = IntArray(w * h)
         val sharp = params.sharpenStrength
@@ -93,6 +94,9 @@ class CpuFallbackEnhancer : ImageEnhancer {
                 val r = (px ushr 16) and 0xFF
                 val g = (px ushr 8) and 0xFF
                 val b = px and 0xFF
+
+                val lumNorm = (0.2126f * r + 0.7152f * g + 0.0722f * b) / 255f
+                val shadowGate = ((lumNorm - 0.08f) / 0.14f).coerceIn(0f, 1f)
 
                 val xL = (x - 1).coerceAtLeast(0)
                 val xR = (x + 1).coerceAtMost(w - 1)
@@ -110,14 +114,37 @@ class CpuFallbackEnhancer : ImageEnhancer {
                 val detailB = b - avgB
                 val detailMag = abs(detailG)
                 val gate = if (detailMag < 7f) 0f else ((detailMag - 7f) / 14f).coerceIn(0f, 1f)
-                val gain = sharp * 0.9f * gate
+                val gain = sharp * 0.9f * gate * shadowGate
 
-                val outR = (r + detailR.coerceIn(-28f, 28f) * gain + 0.5f).toInt().coerceIn(0, 255)
-                val outG = (g + detailG.coerceIn(-28f, 28f) * gain + 0.5f).toInt().coerceIn(0, 255)
-                val outB = (b + detailB.coerceIn(-28f, 28f) * gain + 0.5f).toInt().coerceIn(0, 255)
+                var outRf = ((r + detailR.coerceIn(-28f, 28f) * gain) / 255f).coerceIn(0f, 1f)
+                var outGf = ((g + detailG.coerceIn(-28f, 28f) * gain) / 255f).coerceIn(0f, 1f)
+                var outBf = ((b + detailB.coerceIn(-28f, 28f) * gain) / 255f).coerceIn(0f, 1f)
+
+                var curY = 0.2126f * outRf + 0.7152f * outGf + 0.0722f * outBf
+                if (curY > 0.0001f) {
+                    val newY = DeepBlackCurve.applyBlackToe(curY, params.blackDepth)
+                    if (newY != curY) {
+                        val sc = newY / curY
+                        outRf *= sc
+                        outGf *= sc
+                        outBf *= sc
+                        curY = newY
+                    }
+                    val satKeep = DeepBlackCurve.darkDesatKeep(curY, params.darkDesat)
+                    if (satKeep < 1f) {
+                        outRf = curY + (outRf - curY) * satKeep
+                        outGf = curY + (outGf - curY) * satKeep
+                        outBf = curY + (outBf - curY) * satKeep
+                    }
+                }
+
+                val outR = (outRf * 255f + 0.5f).toInt().coerceIn(0, 255)
+                val outG = (outGf * 255f + 0.5f).toInt().coerceIn(0, 255)
+                val outB = (outBf * 255f + 0.5f).toInt().coerceIn(0, 255)
                 out[idx] = (px and 0xFF000000.toInt()) or (outR shl 16) or (outG shl 8) or outB
             }
         }
+        onProgress?.invoke(98)
         return Bitmap.createBitmap(out, w, h, Bitmap.Config.ARGB_8888)
     }
 }
