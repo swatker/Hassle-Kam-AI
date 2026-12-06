@@ -10,7 +10,13 @@ import kotlin.math.abs
 class CpuFallbackEnhancer : ImageEnhancer {
     override val name: String = "CPU Fallback Enhancer"
 
-    override fun enhance(source: Bitmap, level: AiEnhanceLevel, iso: Int, alreadyMerged: Boolean): Bitmap {
+    override fun enhance(
+        source: Bitmap,
+        level: AiEnhanceLevel,
+        iso: Int,
+        alreadyMerged: Boolean,
+        onProgress: ((Int) -> Unit)?
+    ): Bitmap {
         if (level == AiEnhanceLevel.OFF) return source
         val params = level.paramsFor(iso, alreadyMerged)
         val w = source.width

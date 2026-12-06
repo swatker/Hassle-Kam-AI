@@ -7,14 +7,15 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Paint
+import android.util.Log
 import java.io.File
 import java.io.FileOutputStream
 import java.nio.FloatBuffer
 
 /**
  * Offline 2x Neural Denoise + Super-Resolution enhancer powered by ONNX Runtime (2xNomosUni).
- * Runs tile-by-tile on multi-threaded CPU/NEON inside AiBackgroundService and falls back
- * safely to HybridGpuEnhancer on unexpected errors or ultra-high-res merged inputs.
+ * Enables XNNPACK ARM64 acceleration, reports live tile progress, and falls back safely to
+ * HybridGpuEnhancer on unexpected runtime errors.
  */
 class OnnxNeuralEnhancer(private val appContext: Context) : ImageEnhancer {
     override val name: String = "ONNX Neural Enhancer (2xNomosUni)"
@@ -25,23 +26,46 @@ class OnnxNeuralEnhancer(private val appContext: Context) : ImageEnhancer {
     private var session: OrtSession? = null
     private var inputName: String = "image"
 
-    override fun enhance(source: Bitmap, level: AiEnhanceLevel, iso: Int, alreadyMerged: Boolean): Bitmap {
+    @Volatile var lastBackend: String = "CPU"
+        private set
+    @Volatile var lastError: String? = null
+        private set
+
+    override fun enhance(
+        source: Bitmap,
+        level: AiEnhanceLevel,
+        iso: Int,
+        alreadyMerged: Boolean,
+        onProgress: ((Int) -> Unit)?
+    ): Bitmap {
         if (level == AiEnhanceLevel.OFF) return source
         if (level == AiEnhanceLevel.COLOROS_EXT) {
-            return gpuFallback.enhance(source, level, iso, alreadyMerged)
+            lastBackend = "GPU"
+            lastError = null
+            return gpuFallback.enhance(source, level, iso, alreadyMerged, onProgress)
         }
         if (alreadyMerged && source.width.toLong() * source.height > 20_000_000L) {
-            return gpuFallback.enhance(source, level, iso, alreadyMerged)
+            lastBackend = "GPU"
+            lastError = null
+            return gpuFallback.enhance(source, level, iso, alreadyMerged, onProgress)
         }
 
         return try {
-            runNeuralPipeline(source, level)
-        } catch (_: Throwable) {
-            gpuFallback.enhance(source, level, iso, alreadyMerged)
+            lastError = null
+            runNeuralPipeline(source, level, onProgress)
+        } catch (t: Throwable) {
+            Log.e("HassleKamAI", "Neural AI failed, falling back to GPU", t)
+            lastBackend = "GPU-Fallback"
+            lastError = "${t.javaClass.simpleName}: ${t.message}"
+            gpuFallback.enhance(source, level, iso, alreadyMerged, onProgress)
         }
     }
 
-    private fun runNeuralPipeline(source: Bitmap, level: AiEnhanceLevel): Bitmap {
+    private fun runNeuralPipeline(
+        source: Bitmap,
+        level: AiEnhanceLevel,
+        onProgress: ((Int) -> Unit)?
+    ): Bitmap {
         val (ortEnv, ortSession, inName) = getOrCreateSession()
 
         val (inW, inH) = TilePlanner.computeNeuralInputSize(source.width, source.height)
@@ -56,8 +80,10 @@ class OnnxNeuralEnhancer(private val appContext: Context) : ImageEnhancer {
         val outBitmap = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888)
 
         try {
-            val tiles = TilePlanner.planTiles(inW, inH, tileInner = 224, pad = 16, scale = 2)
-            for (tile in tiles) {
+            val tiles = TilePlanner.planTiles(inW, inH, tileInner = 256, pad = 12, scale = 2)
+            val totalTiles = tiles.size.coerceAtLeast(1)
+            onProgress?.invoke(1)
+            for ((idx, tile) in tiles.withIndex()) {
                 val sw = tile.srcW
                 val sh = tile.srcH
                 val plane = sw * sh
@@ -99,6 +125,7 @@ class OnnxNeuralEnhancer(private val appContext: Context) : ImageEnhancer {
                     }
                 }
                 outBitmap.setPixels(validPixels, 0, tile.dstW, tile.dstLeft, tile.dstTop, tile.dstW, tile.dstH)
+                onProgress?.invoke((((idx + 1) * 100) / totalTiles).coerceIn(1, 100))
             }
 
             if (level == AiEnhanceLevel.LIGHT) {
@@ -142,10 +169,17 @@ class OnnxNeuralEnhancer(private val appContext: Context) : ImageEnhancer {
 
         val modelFile = ensureModelFile()
         val ortEnv = OrtEnvironment.getEnvironment()
+        val threads = Runtime.getRuntime().availableProcessors().coerceIn(4, 8)
         val opts = OrtSession.SessionOptions().apply {
-            setIntraOpNumThreads(Runtime.getRuntime().availableProcessors().coerceIn(4, 8))
+            setIntraOpNumThreads(threads)
             setInterOpNumThreads(1)
             setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
+            try {
+                addXnnpack(mapOf("intra_op_num_threads" to threads.toString()))
+                lastBackend = "XNNPACK"
+            } catch (_: Throwable) {
+                lastBackend = "CPU"
+            }
         }
         val ortSession = ortEnv.createSession(modelFile.absolutePath, opts)
         inputName = ortSession.inputNames.firstOrNull() ?: "image"

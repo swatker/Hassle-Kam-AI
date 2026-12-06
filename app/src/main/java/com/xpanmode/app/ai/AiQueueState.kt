@@ -30,37 +30,51 @@ class AiJobQueueTracker {
 
 object AiQueueState {
     private val mainHandler = Handler(Looper.getMainLooper())
-    private val listeners = CopyOnWriteArraySet<(Int) -> Unit>()
+    private val listeners = CopyOnWriteArraySet<(Int, Int) -> Unit>()
     private val tracker = AiJobQueueTracker()
+
+    @Volatile
+    private var currentProgressPct = 0
 
     fun currentCount(): Int = tracker.current()
 
-    fun addListener(listener: (Int) -> Unit) {
+    fun currentProgress(): Int = currentProgressPct
+
+    fun addListener(listener: (Int, Int) -> Unit) {
         listeners.add(listener)
         val c = tracker.current()
-        mainHandler.post { listener(c) }
+        val p = currentProgressPct
+        mainHandler.post { listener(c, p) }
     }
 
-    fun removeListener(listener: (Int) -> Unit) {
+    fun removeListener(listener: (Int, Int) -> Unit) {
         listeners.remove(listener)
     }
 
     internal fun increment(): Int {
         val c = tracker.onEnqueued()
-        notifyListeners(c)
+        notifyListeners(c, currentProgressPct)
         return c
     }
 
     internal fun decrement(): Int {
         val c = tracker.onCompleted()
-        notifyListeners(c)
+        if (c == 0) currentProgressPct = 0
+        notifyListeners(c, currentProgressPct)
         return c
     }
 
-    private fun notifyListeners(count: Int) {
+    internal fun updateProgress(pct: Int) {
+        val clamped = pct.coerceIn(0, 100)
+        if (clamped == currentProgressPct) return
+        currentProgressPct = clamped
+        notifyListeners(tracker.current(), clamped)
+    }
+
+    private fun notifyListeners(count: Int, progress: Int) {
         mainHandler.post {
             for (listener in listeners) {
-                listener(count)
+                listener(count, progress)
             }
         }
     }

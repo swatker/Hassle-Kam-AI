@@ -9,7 +9,14 @@ import android.graphics.Bitmap
  */
 interface ImageEnhancer {
     val name: String
-    fun enhance(source: Bitmap, level: AiEnhanceLevel, iso: Int, alreadyMerged: Boolean = false): Bitmap
+    fun enhance(
+        source: Bitmap,
+        level: AiEnhanceLevel,
+        iso: Int,
+        alreadyMerged: Boolean = false,
+        onProgress: ((Int) -> Unit)? = null
+    ): Bitmap
+
     fun release() {}
 }
 
@@ -17,16 +24,23 @@ object AiEnhancerHolder {
     @Volatile
     private var neuralEnhancer: OnnxNeuralEnhancer? = null
 
+    val lastBackend: String
+        get() = neuralEnhancer?.lastBackend ?: "CPU"
+
+    val lastError: String?
+        get() = neuralEnhancer?.lastError
+
     fun enhance(
         context: Context,
         source: Bitmap,
         level: AiEnhanceLevel,
         iso: Int,
-        alreadyMerged: Boolean = false
+        alreadyMerged: Boolean = false,
+        onProgress: ((Int) -> Unit)? = null
     ): Bitmap {
         if (level == AiEnhanceLevel.OFF) return source
         val engine = getOrCreateNeural(context)
-        return engine.enhance(source, level, iso, alreadyMerged)
+        return engine.enhance(source, level, iso, alreadyMerged, onProgress)
     }
 
     private fun getOrCreateNeural(context: Context): OnnxNeuralEnhancer {

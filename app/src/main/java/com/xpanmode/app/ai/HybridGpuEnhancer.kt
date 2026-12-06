@@ -23,14 +23,22 @@ class HybridGpuEnhancer : ImageEnhancer {
     override val name: String = "Hybrid GPU Enhancer (GLES 3.0)"
     private val fallback = CpuFallbackEnhancer()
 
-    override fun enhance(source: Bitmap, level: AiEnhanceLevel, iso: Int, alreadyMerged: Boolean): Bitmap {
+    override fun enhance(
+        source: Bitmap,
+        level: AiEnhanceLevel,
+        iso: Int,
+        alreadyMerged: Boolean,
+        onProgress: ((Int) -> Unit)?
+    ): Bitmap {
         if (level == AiEnhanceLevel.OFF) return source
         val params = level.paramsFor(iso, alreadyMerged)
-        return try {
+        val out = try {
             runGpuPipeline(source, params)
         } catch (_: Throwable) {
-            fallback.enhance(source, level, iso, alreadyMerged)
+            fallback.enhance(source, level, iso, alreadyMerged, onProgress)
         }
+        onProgress?.invoke(100)
+        return out
     }
 
     private fun runGpuPipeline(source: Bitmap, params: AiGpuParams): Bitmap {

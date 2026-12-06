@@ -22,8 +22,8 @@ object TilePlanner {
     fun planTiles(
         width: Int,
         height: Int,
-        tileInner: Int = 224,
-        pad: Int = 16,
+        tileInner: Int = 256,
+        pad: Int = 12,
         scale: Int = 2
     ): List<TileSpec> {
         if (width <= 0 || height <= 0) return emptyList()
@@ -64,30 +64,24 @@ object TilePlanner {
     }
 
     /**
-     * Computes input dimensions for the 2x neural SR/denoise model:
-     * - Digital-zoom / cropped images (<= 4.5 MP, e.g. 1998x1498) stay at native pixels so 2x SR
-     *   reconstructs a true 8-12 MP result.
-     * - Full 12 MP+ images are scaled to 1/2 per side (capped by maxOutPixels/4) so 2x neural SR
-     *   denoises and reconstructs back to full ~12-16 MP in seconds.
+     * Computes input dimensions for the 2x neural SR/denoise model targeting ~7-8 MP crisp output
+     * (~25-30 tiles total) so each photo completes quickly in a few seconds with XNNPACK.
      */
     fun computeNeuralInputSize(
         width: Int,
         height: Int,
-        maxOutPixels: Long = 16_000_000L
+        maxOutPixels: Long = 8_000_000L
     ): Pair<Int, Int> {
         if (width <= 0 || height <= 0) return width.coerceAtLeast(1) to height.coerceAtLeast(1)
         val pixels = width.toLong() * height
         val maxInPixels = (maxOutPixels / 4L).coerceAtLeast(1L)
 
-        var targetW = if (pixels <= 4_500_000L) width else (width / 2).coerceAtLeast(1)
-        var targetH = if (pixels <= 4_500_000L) height else (height / 2).coerceAtLeast(1)
-
-        val curPixels = targetW.toLong() * targetH
-        if (curPixels > maxInPixels) {
-            val scale = sqrt(maxInPixels.toDouble() / curPixels.toDouble())
-            targetW = (targetW * scale).toInt().coerceAtLeast(16)
-            targetH = (targetH * scale).toInt().coerceAtLeast(16)
+        if (pixels <= maxInPixels) {
+            return width to height
         }
+        val scale = sqrt(maxInPixels.toDouble() / pixels.toDouble())
+        val targetW = (width * scale).toInt().coerceAtLeast(16)
+        val targetH = (height * scale).toInt().coerceAtLeast(16)
         return targetW to targetH
     }
 }

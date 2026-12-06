@@ -32,6 +32,8 @@ import kotlin.math.roundToInt
 class Saved(val uri: Uri, val base: String, val thumb: Bitmap?, val big: Bitmap?, val framed: Boolean = false) {
     /** Kết quả ghép nhiều khung (HQ) để báo người dùng; null nếu không dùng HQ ghép khung. */
     var fuseMsg: String? = null
+    /** Thông tin xử lý Neural AI offline (backend, kích thước, thời gian) để hiển thị cho người dùng. */
+    var aiInfo: String? = null
 }
 
 data class Caption(val device: String, val fl: Int, val aperture: String, val shutter: String, val iso: Int)
@@ -340,15 +342,29 @@ object PhotoProcessor {
             // Làm nét thêm của bộ lọc: giảm khi ảnh nhiễu; bỏ qua nếu chuẩn bị qua Neural AI để tránh méo hạt
             if (filter.sharp > 0f && prefs.aiEnhance !in 1..2) sharpen(bmp, filter.sharp * (if (prefs.appIsp) 0.9f else 0.45f) / nk)
         }
+        var aiResultInfo: String? = null
         if (prefs.aiEnhance > 0) {
+            val tAi0 = SystemClock.elapsedRealtime()
             try {
                 val aiLevel = AiEnhanceLevel.fromCode(prefs.aiEnhance)
-                val enhanced = AiEnhancerHolder.enhance(ctx, bmp, aiLevel, m.iso, alreadyMerged = merged)
+                val enhanced = AiEnhancerHolder.enhance(ctx, bmp, aiLevel, m.iso, alreadyMerged = merged) { pct ->
+                    com.xpanmode.app.ai.AiBackgroundService.reportProgress(ctx, pct)
+                    progress?.invoke(pct)
+                }
                 if (enhanced !== bmp) {
                     bmp.recycle()
                     bmp = enhanced
                 }
-            } catch (_: Throwable) {}
+                val dtSec = String.format(Locale.US, "%.1f", (SystemClock.elapsedRealtime() - tAi0) / 1000.0)
+                val err = AiEnhancerHolder.lastError
+                aiResultInfo = if (err != null) {
+                    "AI fallback ($err)"
+                } else {
+                    "AI (${AiEnhancerHolder.lastBackend}) · ${bmp.width}×${bmp.height} · ${dtSec}s"
+                }
+            } catch (t: Throwable) {
+                aiResultInfo = "AI lỗi: ${errText(t)}"
+            }
         }
         tRefined = System.nanoTime()
 
@@ -391,7 +407,7 @@ object PhotoProcessor {
                     ?: throw IllegalStateException(tr("Không tạo được ảnh khung"))
                 try { FileOutputStream(ff).use { fb.compress(Bitmap.CompressFormat.JPEG, if (fb.width.toLong() * fb.height > 30_000_000L) 95 else 98, it) } } finally { fb.recycle() }
                 val furi = saveFile(ctx, ff, "${base}_FRAME.jpg", "image/jpeg")
-                return Saved(furi, base, thumb, big, true).also { it.fuseMsg = fuseMsg }
+                return Saved(furi, base, thumb, big, true).also { it.fuseMsg = fuseMsg; it.aiInfo = aiResultInfo }
             } finally {
                 ff.delete()
                 out.delete()
@@ -400,7 +416,7 @@ object PhotoProcessor {
         if (shot.live != null) liveTL.set(LiveHint(null, 0, liveRef))
         val uri = saveFile(ctx, out, "${base}.jpg", "image/jpeg")
         out.delete()
-        return Saved(uri, base, thumb, big).also { it.fuseMsg = fuseMsg }
+        return Saved(uri, base, thumb, big).also { it.fuseMsg = fuseMsg; it.aiInfo = aiResultInfo }
     }
 
     /**

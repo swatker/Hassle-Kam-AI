@@ -110,8 +110,11 @@ class MainActivity : Activity(), CameraController.Callback {
     private var shotSeq = 0
     private var processingCount = 0
     private var bgQueueCount = 0
-    private val aiQueueListener: (Int) -> Unit = { count ->
+    private var bgProgressPct = 0
+    private lateinit var aiBadge: TextView
+    private val aiQueueListener: (Int, Int) -> Unit = { count, pct ->
         bgQueueCount = count
+        bgProgressPct = pct
         if (::ui.isInitialized) updateProcessingUi()
     }
     /** Live Art: bộ ghi vòng khung ngắm + hàng đợi clip theo thứ tự các lần bấm chụp ảnh thường (null = lần đó không có Live). */
@@ -281,6 +284,24 @@ class MainActivity : Activity(), CameraController.Callback {
         root.addView(review, ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
         settings = SettingsView(this, prefs) { repo.report() }
         root.addView(settings, ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+        aiBadge = TextView(this).apply {
+            textSize = 11f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(0xFFF47B20.toInt())
+            setPadding((10 * dnp).toInt(), (5 * dnp).toInt(), (10 * dnp).toInt(), (5 * dnp).toInt())
+            background = GradientDrawable().apply {
+                setColor(0xB8111216.toInt())
+                cornerRadius = 12f * dnp
+                setStroke((1 * dnp).toInt().coerceAtLeast(1), 0x66F47B20)
+            }
+            visibility = View.GONE
+            isClickable = false
+        }
+        val blp = FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM or Gravity.END).apply {
+            bottomMargin = (78 * dnp).toInt()
+            rightMargin = (18 * dnp).toInt()
+        }
+        root.addView(aiBadge, blp)
         setContentView(root)
         hideBars()
         root.setOnApplyWindowInsetsListener { _, ins ->
@@ -1801,7 +1822,20 @@ class MainActivity : Activity(), CameraController.Callback {
     }
 
     private fun updateProcessingUi() {
-        ui.thumb.alpha = if (processingCount > 0 || bgQueueCount > 0) 0.45f else 1f
+        val active = processingCount > 0 || bgQueueCount > 0
+        ui.thumb.alpha = if (active) 0.45f else 1f
+        if (::aiBadge.isInitialized) {
+            if (bgQueueCount > 0) {
+                aiBadge.text = if (bgProgressPct > 0) {
+                    "AI ${bgProgressPct}%${if (bgQueueCount > 1) " · $bgQueueCount" else ""}"
+                } else {
+                    "AI · $bgQueueCount"
+                }
+                aiBadge.visibility = View.VISIBLE
+            } else {
+                aiBadge.visibility = View.GONE
+            }
+        }
     }
 
     /** Dừng khẩn cấp mọi hiệu ứng chụp (lỗi, tạm dừng, quá thời gian). */
@@ -1840,6 +1874,11 @@ class MainActivity : Activity(), CameraController.Callback {
         val curtain = curtainSeqs.remove(seq)
         processingCount++
         updateProcessingUi()
+        val quickUnblock = !curtain && prefs.aiEnhance in 1..2 && !prefs.hq && !prefs.night && !prefs.longExp
+        if (quickUnblock) {
+            // Cho phép hiệu ứng rửa film kết thúc sớm để anh chụp tiếp không bị khóa nút 15s
+            onProcessed(seq, null)
+        }
 
         AiBackgroundService.submit(this) {
             var saved: Saved? = null
@@ -1851,9 +1890,12 @@ class MainActivity : Activity(), CameraController.Callback {
                 runOnUiThread {
                     processingCount = (processingCount - 1).coerceAtLeast(0)
                     updateProcessingUi()
-                    s.thumb?.let { setThumbFromProcessing(it); if (curtain) popThumb() }
-                    onProcessed(seq, if (curtain) null else s.big)
+                    s.thumb?.let { setThumbFromProcessing(it); if (curtain || quickUnblock) popThumb() }
+                    if (!quickUnblock) {
+                        onProcessed(seq, if (curtain) null else s.big)
+                    }
                     s.fuseMsg?.let { toast(it) }
+                    s.aiInfo?.let { toast(it) }
                     // Live Art không ghép được vào ảnh: báo lý do cụ thể (khác máy khác lỗi) thay vì lặng lẽ chỉ còn ảnh tĩnh
                     LiveArt.lastError?.let { toast(tr("Live Art không có trong ảnh này: {0}", it)); LiveArt.lastError = null }
                 }
@@ -1862,7 +1904,7 @@ class MainActivity : Activity(), CameraController.Callback {
                     processingCount = (processingCount - 1).coerceAtLeast(0)
                     updateProcessingUi()
                     toast(tr("Lỗi xử lý ảnh: {0}", PhotoProcessor.errText(t)))
-                    onProcessed(seq, null)
+                    if (!quickUnblock) onProcessed(seq, null)
                 }
             }
             // file phụ (gốc, DNG, ảnh khung) làm sau, không làm chậm ảnh chính

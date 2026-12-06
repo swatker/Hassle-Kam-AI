@@ -9,10 +9,10 @@ class TilePlannerTest {
 
     @Test
     fun planTilesCoversOutputWithoutOverlapOrOutOfBounds() {
-        val w = 1998
-        val h = 1498
+        val w = 1632
+        val h = 1224
         val scale = 2
-        val tiles = TilePlanner.planTiles(w, h, tileInner = 224, pad = 16, scale = scale)
+        val tiles = TilePlanner.planTiles(w, h, tileInner = 256, pad = 12, scale = scale)
         assertTrue(tiles.isNotEmpty())
 
         val outW = w * scale
@@ -43,9 +43,15 @@ class TilePlannerTest {
     }
 
     @Test
-    fun computeNeuralInputSizePreservesZoomedInputsAndHalvesFull12Mp() {
-        assertEquals(1998 to 1498, TilePlanner.computeNeuralInputSize(1998, 1498))
-        assertEquals(2048 to 1536, TilePlanner.computeNeuralInputSize(4096, 3072))
-        assertEquals(2048 to 756, TilePlanner.computeNeuralInputSize(4096, 1512))
+    fun computeNeuralInputSizeTargets8MpOutputAndPreservesSmallInputs() {
+        assertEquals(1280 to 960, TilePlanner.computeNeuralInputSize(1280, 960))
+
+        val (inW, inH) = TilePlanner.computeNeuralInputSize(1998, 1498)
+        val outPixels = (inW * 2L) * (inH * 2L)
+        assertTrue("Expected ~8MP output, got $outPixels", outPixels in 7_500_000L..8_100_000L)
+
+        val (inW12, inH12) = TilePlanner.computeNeuralInputSize(4096, 3072)
+        val out12 = (inW12 * 2L) * (inH12 * 2L)
+        assertTrue("Expected ~8MP output for 12MP input, got $out12", out12 in 7_500_000L..8_100_000L)
     }
 }

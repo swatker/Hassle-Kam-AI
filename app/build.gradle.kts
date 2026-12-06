@@ -11,8 +11,8 @@ android {
         applicationId = "com.xpanmode.app"
         minSdk = 29          // Camera2 physical camera id (API 28+) + MediaStore scoped storage (API 29+)
         targetSdk = 34
-        versionCode = 40
-        versionName = "6.0-ai3"
+        versionCode = 41
+        versionName = "6.0-ai4"
         ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
     }
     androidResources { noCompress += "onnx" }
