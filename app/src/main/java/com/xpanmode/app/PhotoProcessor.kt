@@ -21,11 +21,7 @@ import androidx.exifinterface.media.ExifInterface
 import com.xpanmode.app.ai.AiEnhanceLevel
 import com.xpanmode.app.ai.AiEnhancerHolder
 import java.io.File
-import com.xpanmode.app.ai.AiEnhanceLevel
-import com.xpanmode.app.ai.AiEnhancerHolder
 import java.io.FileInputStream
-import com.xpanmode.app.ai.AiEnhanceLevel
-import com.xpanmode.app.ai.AiEnhancerHolder
 import java.io.FileOutputStream
 import java.io.IOException
 import java.text.SimpleDateFormat
@@ -131,20 +127,22 @@ object PhotoProcessor {
                 inSampleSize = sample
             }
             val decoded = dec.decodeRegion(region, opts) ?: return null
-            bmp = if (decoded.isMutable) decoded else decoded.copy(Bitmap.Config.ARGB_8888, true).also { decoded.recycle() }
-            val sw = bmp.width
-            val sh = bmp.height
+            val workBmp = if (decoded.isMutable) decoded else decoded.copy(Bitmap.Config.ARGB_8888, true).also { decoded.recycle() }
+            bmp = workBmp
+            val sw = workBmp.width
+            val sh = workBmp.height
             val buf = IntArray(sw * sh)
-            bmp.getPixels(buf, 0, sw, 0, 0, sw, sh)
+            workBmp.getPixels(buf, 0, sw, 0, 0, sw, sh)
             val proc = filter.processor()
             proc(buf, 0, buf.size)
-            bmp.setPixels(buf, 0, sw, 0, 0, sw, sh)
-            val big = try { scaledUpright(bmp, 1800, m.rotation) } catch (_: Throwable) { null }
+            workBmp.setPixels(buf, 0, sw, 0, 0, sw, sh)
+            val big = try { scaledUpright(workBmp, 1800, m.rotation) } catch (_: Throwable) { null }
             val thumb = try { if (big != null) scaledUpright(big, 256, 0) else null } catch (_: Throwable) { null }
-            out = File(ctx.cacheDir, "${base}_quick.jpg")
-            FileOutputStream(out).use { bmp.compress(Bitmap.CompressFormat.JPEG, 90, it) }
-            writeExif(out, m, sw, sh)
-            val uri = saveFile(ctx, out, "${base}.jpg", "image/jpeg")
+            val outFile = File(ctx.cacheDir, "${base}_quick.jpg")
+            out = outFile
+            FileOutputStream(outFile).use { workBmp.compress(Bitmap.CompressFormat.JPEG, 90, it) }
+            writeExif(outFile, m, sw, sh)
+            val uri = saveFile(ctx, outFile, "${base}.jpg", "image/jpeg")
             Saved(uri, base, thumb, big)
         } catch (_: Throwable) {
             null
