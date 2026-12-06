@@ -324,26 +324,26 @@ object PhotoProcessor {
                     r = MultiFrame.refine(bmp, 0.8f / nk, 10f, MultiFrame.K_FINE)
                     if (r !== bmp) { bmp.recycle(); bmp = r }
                 } else {
-                    // Máy đã khử nhiễu/làm nét ở chế độ chất lượng cao: dọn nhiễu màu + hạt vùng tối theo ISO, giữ nguyên chi tiết vùng sáng và làm nét có cổng
-                    if (prefs.aiEnhance > 0) {
+                    // Ảnh thường: nếu bật Neural AI (1=Nhẹ, 2=Mạnh) thì giữ nguyên chi tiết gốc cho mạng nơ-ron tự khử nhiễu & tái tạo nét;
+                    // chỉ dọn CPU khi chọn mức 3 (ColorOS Extension) hoặc mức 0 (Tắt).
+                    if (prefs.aiEnhance == 3) {
                         if (iso >= 300) MultiFrame.denoiseChroma(bmp)
                         if (iso >= 500) denoiseShadows(bmp, (Math.sqrt(iso / 400.0).toFloat() * 0.85f).coerceIn(0.9f, 2.0f))
-                        val sharpGain = if (prefs.aiEnhance >= 2) 0.75f else 0.50f
-                        val r = MultiFrame.refine(bmp, sharpGain, 12f, MultiFrame.K_FINE)
+                        val r = MultiFrame.refine(bmp, 0.55f, 12f, MultiFrame.K_FINE)
                         if (r !== bmp) { bmp.recycle(); bmp = r }
-                    } else {
+                    } else if (prefs.aiEnhance == 0) {
                         if (noisy) MultiFrame.denoiseChroma(bmp)
                         if (iso >= 800) MultiFrame.denoiseLuma(bmp, (nk * 0.7f).coerceAtLeast(1f))
                     }
                 }
             } catch (t: Throwable) {}
-            // Làm nét thêm của bộ lọc: giảm khi ảnh nhiễu (làm nét sẽ khuếch đại hạt) và khi máy đã làm nét rồi
-            if (filter.sharp > 0f) sharpen(bmp, filter.sharp * (if (prefs.appIsp) 0.9f else 0.45f) / nk)
+            // Làm nét thêm của bộ lọc: giảm khi ảnh nhiễu; bỏ qua nếu chuẩn bị qua Neural AI để tránh méo hạt
+            if (filter.sharp > 0f && prefs.aiEnhance !in 1..2) sharpen(bmp, filter.sharp * (if (prefs.appIsp) 0.9f else 0.45f) / nk)
         }
         if (prefs.aiEnhance > 0) {
             try {
                 val aiLevel = AiEnhanceLevel.fromCode(prefs.aiEnhance)
-                val enhanced = AiEnhancerHolder.enhance(bmp, aiLevel, m.iso, alreadyMerged = merged)
+                val enhanced = AiEnhancerHolder.enhance(ctx, bmp, aiLevel, m.iso, alreadyMerged = merged)
                 if (enhanced !== bmp) {
                     bmp.recycle()
                     bmp = enhanced
@@ -372,7 +372,7 @@ object PhotoProcessor {
 
         val out = File(ctx.cacheDir, "${base}.jpg")
         // ảnh rất lớn (>30 MP, vd 4:3 HQ/UP): nén 95 nhanh hơn rõ rệt và nhẹ tệp, khác biệt thị giác không đáng kể
-        val jq = if (bmp.width.toLong() * bmp.height > 30_000_000L) 95 else if (prefs.autoFrame) 100 else 98
+        val jq = if (bmp.width.toLong() * bmp.height > 30_000_000L) 95 else if (prefs.autoFrame || prefs.aiEnhance > 0) 100 else 98
         FileOutputStream(out).use { bmp.compress(Bitmap.CompressFormat.JPEG, jq, it) }
         tCompressed = System.nanoTime()
         val fuseMsg: String? = if (merged && SHOW_TIMING) timingText(tStart, tMerged, tRefined, tCompressed, rawUsed) else fuseMsg0
@@ -428,7 +428,7 @@ object PhotoProcessor {
         if (prefs.aiEnhance > 0) {
             try {
                 val aiLevel = AiEnhanceLevel.fromCode(prefs.aiEnhance)
-                val enhanced = AiEnhancerHolder.enhance(bmp, aiLevel, m.iso, alreadyMerged = true)
+                val enhanced = AiEnhancerHolder.enhance(ctx, bmp, aiLevel, m.iso, alreadyMerged = true)
                 if (enhanced !== bmp) { bmp.recycle(); bmp = enhanced }
             } catch (_: Throwable) {}
         }
@@ -532,7 +532,7 @@ object PhotoProcessor {
         if (prefs.aiEnhance > 0) {
             try {
                 val aiLevel = AiEnhanceLevel.fromCode(prefs.aiEnhance)
-                val enhanced = AiEnhancerHolder.enhance(bmp, aiLevel, m0.iso, alreadyMerged = true)
+                val enhanced = AiEnhancerHolder.enhance(ctx, bmp, aiLevel, m0.iso, alreadyMerged = true)
                 if (enhanced !== bmp) { bmp.recycle(); bmp = enhanced }
             } catch (_: Throwable) {}
         }

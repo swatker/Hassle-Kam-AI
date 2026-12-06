@@ -12,8 +12,8 @@ data class AiGpuParams(
 
 enum class AiEnhanceLevel(val code: Int, val titleVi: String, val shortVi: String) {
     OFF(0, "Tắt", "Tắt"),
-    LIGHT(1, "Nhẹ (Tự nhiên)", "Nhẹ"),
-    STRONG(2, "Mạnh (Đa khung 12MP)", "Mạnh"),
+    LIGHT(1, "AI Nhẹ (Tự nhiên)", "Nhẹ"),
+    STRONG(2, "AI Mạnh (Neural 12MP)", "Mạnh"),
     COLOROS_EXT(3, "ColorOS (AI gốc máy)", "ColorOS");
 
     fun next(): AiEnhanceLevel = when (this) {

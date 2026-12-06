@@ -561,7 +561,7 @@ class SettingsView(ctx: Context, private val prefs: Prefs, private val lensRepor
         divider(c1)
         run {
             var curAi = com.xpanmode.app.ai.AiEnhanceLevel.fromCode(prefs.aiEnhance)
-            val r = row(c1, SIcon.LENS, tr("AI làm mịn & tăng nét (Offline)"), tr("4 mức: Tắt / Nhẹ / Mạnh (tự chụp 4 khung ghép 12MP chạy ngầm) / ColorOS (gọi AI gốc máy nếu hỗ trợ).")) as LinearLayout
+            val r = row(c1, SIcon.LENS, tr("AI làm mịn & tăng nét (Offline)"), tr("4 mức: Tắt / AI Nhẹ (65% Neural) / AI Mạnh (100% Neural AI 2x tái tạo nét & khử nhiễu chạy ngầm) / ColorOS (AI gốc máy).")) as LinearLayout
             val badge = TextView(context).apply {
                 text = curAi.shortVi
                 textSize = 12f

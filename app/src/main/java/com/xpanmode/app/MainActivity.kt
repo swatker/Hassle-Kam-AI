@@ -1024,9 +1024,9 @@ class MainActivity : Activity(), CameraController.Callback {
         cam.flashMode = prefs.flash
         cam.liveMode = prefs.liveArt && !prefs.hq && !prefs.night && !prefs.longExp   // luồng YUV cho Live Art (đổi chế độ -> mở lại camera)
         cam.multiFrame = prefs.hq     // HQ: chụp 50MP thật nếu máy cho, không thì ghép nhiều khung
-        val aiLvl = AiEnhanceLevel.fromCode(prefs.aiEnhance)
-        cam.aiBurst = aiLvl != AiEnhanceLevel.OFF && !prefs.hq && !prefs.night && !prefs.longExp && !prefs.liveArt && !prefs.saveRaw
-        cam.aiBurstForce = aiLvl == AiEnhanceLevel.STRONG
+        // Neural AI 2xNomosUni tự xử lý khử nhiễu & siêu phân giải 2x từ 1 khung, giúp chụp nhanh tức thì
+        cam.aiBurst = false
+        cam.aiBurstForce = false
         cam.open(e.lens, st, repo.previewSize(e.lens), prefs.saveRaw, e.ratio / e.zoom, prefs.hq)
     }
 
@@ -1395,10 +1395,9 @@ class MainActivity : Activity(), CameraController.Callback {
                 cam.captureAutoExt(rotation)
                 return
             }
-            cam.aiBurstForce = true
             if (!autoExtWarned) {
                 autoExtWarned = true
-                toast(tr("Ống kính này không mở ColorOS Extension — dùng AI Đa khung"))
+                toast(tr("Ống kính này không mở ColorOS Extension — dùng Neural AI"))
             }
         }
         cam.capture(rotation)
